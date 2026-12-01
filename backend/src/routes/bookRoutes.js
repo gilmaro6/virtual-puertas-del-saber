@@ -9,6 +9,14 @@ const router = express.Router();
 router.get('/', bookController.listBooks);
 router.get('/meta', bookController.getCatalogMetadata);
 router.get('/favorites/my', verifyToken, bookController.getMyFavorites);
+
+// Publicaciones propias de usuarios con permiso asignado
+router.get('/my-publications', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS'), bookController.listMyPublications);
+router.get('/my-publications/:id', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS'), bookController.getMyPublicationForEditor);
+router.post('/my-publications', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS'), validateBookPayload, bookController.createMyPublication);
+router.put('/my-publications/:id', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS'), validateBookPayload, bookController.updateMyPublication);
+router.delete('/my-publications/:id', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS'), bookController.deleteMyPublication);
+
 router.get('/:id', bookController.getBookById);
 
 // Contenido editable para administrador/bibliotecario
@@ -35,8 +43,8 @@ router.post('/formats', verifyToken, requirePermission('PARAMETRIZACION_GESTIONA
 router.put('/formats/:id', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.updateFormat);
 router.delete('/formats/:id', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.deleteFormat);
 
-// Administracion de libros
-router.post('/upload-cover', verifyToken, requirePermission('CATALOGO_CREAR', 'CATALOGO_EDITAR'), bookController.uploadCover);
+// Administracion de libros y carga de portadas
+router.post('/upload-cover', verifyToken, requirePermission('CATALOGO_CREAR', 'CATALOGO_EDITAR', 'PUBLICAR_LIBROS_PROPIOS'), bookController.uploadCover);
 router.post('/', verifyToken, requirePermission('CATALOGO_CREAR'), validateBookPayload, bookController.createBook);
 router.put('/:id', verifyToken, requirePermission('CATALOGO_EDITAR'), validateBookPayload, bookController.updateBook);
 router.delete('/:id', verifyToken, requirePermission('CATALOGO_ELIMINAR'), bookController.deleteBook);

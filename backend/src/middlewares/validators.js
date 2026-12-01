@@ -50,9 +50,12 @@ function validateResetPassword(req, res, next) {
 }
 
 function validateBookPayload(req, res, next) {
-  const { titulo, precio_venta, precio_alquiler, stock_fisico, dias_alquiler } = req.body || {};
+  const { titulo, precio_venta, precio_alquiler, stock_fisico, dias_alquiler, modalidad_oferta } = req.body || {};
   if (req.method === 'POST' && (!titulo || !String(titulo).trim())) {
     return next(new AppError('El titulo del libro es obligatorio', 400));
+  }
+  if (modalidad_oferta !== undefined && !['VENTA', 'ALQUILER', 'VENTA_ALQUILER', 'COMPARTIDO'].includes(modalidad_oferta)) {
+    return next(new AppError('Modalidad de oferta invalida', 400));
   }
   if (precio_venta !== undefined && (Number.isNaN(Number(precio_venta)) || Number(precio_venta) < 0)) {
     return next(new AppError('El precio de venta debe ser un numero mayor o igual a 0', 400));

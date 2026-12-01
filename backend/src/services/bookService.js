@@ -167,7 +167,7 @@ async function createBook(data, usuarioId, ipOrigen) {
     idioma = 'Espanol',
     paginas = null,
     formato_id,
-    precio_venta,
+    precio_venta = 0,
     precio_alquiler = 0,
     stock_fisico = 0,
     stock_minimo = 3,
@@ -177,11 +177,29 @@ async function createBook(data, usuarioId, ipOrigen) {
     dias_alquiler = 15,
     categoria_id = null,
     autor_id = null,
-    editorial_id = null
+    editorial_id = null,
+    publicado_por = null,
+    modalidad_oferta = 'VENTA_ALQUILER'
   } = data;
 
-  if (!titulo || precio_venta === undefined || !formato_id) {
-    throw new AppError('El titulo, formato y precio de venta son obligatorios', 400);
+  const validModalities = ['VENTA', 'ALQUILER', 'VENTA_ALQUILER', 'COMPARTIDO'];
+  const safeModalidad = validModalities.includes(modalidad_oferta) ? modalidad_oferta : 'VENTA_ALQUILER';
+
+  if (!titulo || !formato_id) {
+    throw new AppError('El titulo y el formato del libro son obligatorios', 400);
+  }
+
+  const finalVenta = safeModalidad === 'COMPARTIDO' || safeModalidad === 'ALQUILER' ? (safeModalidad === 'COMPARTIDO' ? 0 : Number(precio_venta) || 0) : Number(precio_venta);
+  const finalAlquiler = safeModalidad === 'COMPARTIDO' ? 0 : Number(precio_alquiler) || 0;
+
+  if (safeModalidad === 'ALQUILER' && finalAlquiler <= 0) {
+    throw new AppError('Ingresa un precio de alquiler mayor a 0 para ofrecer el libro en alquiler', 400);
+  }
+  if ((safeModalidad === 'VENTA' || safeModalidad === 'VENTA_ALQUILER') && (Number.isNaN(finalVenta) || finalVenta < 0)) {
+    throw new AppError('El precio de venta es obligatorio', 400);
+  }
+  if (safeModalidad === 'COMPARTIDO' && (!contenido_digital || !String(contenido_digital).trim())) {
+    throw new AppError('Para compartir un libro gratis debes ingresar el contenido digital protegido', 400);
   }
 
   const [formats] = await pool.query('SELECT id, requiere_stock FROM formatos WHERE id = ?', [formato_id]);
@@ -208,8 +226,9 @@ async function createBook(data, usuarioId, ipOrigen) {
       `INSERT INTO libros (
         id, titulo, isbn, sinopsis, anio_publicacion, idioma, paginas, formato_id,
         precio_venta, precio_alquiler, stock_fisico, stock_minimo,
-        portada_url, archivo_digital_url, contenido_digital, dias_alquiler, categoria_id, autor_id, editorial_id, estado
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        portada_url, archivo_digital_url, contenido_digital, dias_alquiler,
+        categoria_id, autor_id, editorial_id, publicado_por, modalidad_oferta, estado
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         titulo.trim(),
@@ -219,8 +238,8 @@ async function createBook(data, usuarioId, ipOrigen) {
         idioma,
         paginas,
         Number(formato_id),
-        Number(precio_venta),
-        Number(precio_alquiler) || 0,
+        finalVenta,
+        finalAlquiler,
         stockNum,
         Number(stock_minimo) || 0,
         portada_url,
@@ -230,6 +249,8 @@ async function createBook(data, usuarioId, ipOrigen) {
         categoria_id ? Number(categoria_id) : null,
         autor_id ? Number(autor_id) : null,
         editorial_id ? Number(editorial_id) : null,
+        publicado_por || null,
+        safeModalidad,
         estadoInicial
       ]
     );
@@ -237,8 +258,8 @@ async function createBook(data, usuarioId, ipOrigen) {
     if (stockNum > 0) {
       await connection.query(
         `INSERT INTO movimientos_inventario (id, libro_id, usuario_id, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-         VALUES (?, ?, ?, 'ENTRADA', ?, 0, ?, 'Registro inicial de libro')`,
-        [uuidv4(), id, usuarioId, stockNum, stockNum]
+         VALUES (?, ?, ?, 'ENTRADA', ?, 0, ?, ?)`,
+        [uuidv4(), id, usuarioId, stockNum, stockNum, publicado_por ? 'Publicacion de libro por usuario autorizado' : 'Registro inicial de libro']
       );
     }
 
@@ -252,10 +273,10 @@ async function createBook(data, usuarioId, ipOrigen) {
 
   await logAudit({
     usuarioId,
-    accion: 'CREAR_LIBRO',
+    accion: publicado_por ? 'PUBLICAR_LIBRO_USUARIO' : 'CREAR_LIBRO',
     entidad: 'libros',
     entidadId: id,
-    detalle: { titulo: titulo.trim(), stock_fisico: stockNum },
+    detalle: { titulo: titulo.trim(), modalidad_oferta: safeModalidad, stock_fisico: stockNum },
     ipOrigen
   });
 
@@ -275,6 +296,18 @@ async function updateBook(id, data, usuarioId, ipOrigen) {
     throw new AppError('Formato seleccionado no existe', 400);
   }
 
+  const validModalities = ['VENTA', 'ALQUILER', 'VENTA_ALQUILER', 'COMPARTIDO'];
+  const nextModalidad = data.modalidad_oferta && validModalities.includes(data.modalidad_oferta)
+    ? data.modalidad_oferta
+    : current.modalidad_oferta;
+
+  const nextPrecioVenta = nextModalidad === 'COMPARTIDO'
+    ? 0
+    : data.precio_venta !== undefined ? Number(data.precio_venta) : current.precio_venta;
+  const nextPrecioAlquiler = nextModalidad === 'COMPARTIDO'
+    ? 0
+    : data.precio_alquiler !== undefined ? Number(data.precio_alquiler) : current.precio_alquiler;
+
   const nextStock = data.stock_fisico !== undefined ? Math.max(Number(data.stock_fisico), 0) : current.stock_fisico;
   let nextEstado = data.estado || current.estado;
 
@@ -291,7 +324,7 @@ async function updateBook(id, data, usuarioId, ipOrigen) {
         titulo = ?, isbn = ?, sinopsis = ?, anio_publicacion = ?, idioma = ?, paginas = ?,
         formato_id = ?, precio_venta = ?, precio_alquiler = ?, stock_fisico = ?, stock_minimo = ?,
         portada_url = ?, archivo_digital_url = ?, contenido_digital = ?, dias_alquiler = ?,
-        categoria_id = ?, autor_id = ?, editorial_id = ?, estado = ?
+        categoria_id = ?, autor_id = ?, editorial_id = ?, modalidad_oferta = ?, estado = ?
        WHERE id = ?`,
       [
         data.titulo !== undefined ? data.titulo.trim() : current.titulo,
@@ -301,8 +334,8 @@ async function updateBook(id, data, usuarioId, ipOrigen) {
         data.idioma !== undefined ? data.idioma : current.idioma,
         data.paginas !== undefined ? data.paginas : current.paginas,
         Number(nextFormatoId),
-        data.precio_venta !== undefined ? Number(data.precio_venta) : current.precio_venta,
-        data.precio_alquiler !== undefined ? Number(data.precio_alquiler) : current.precio_alquiler,
+        nextPrecioVenta,
+        nextPrecioAlquiler,
         nextStock,
         data.stock_minimo !== undefined ? Number(data.stock_minimo) : current.stock_minimo,
         data.portada_url !== undefined ? data.portada_url : current.portada_url,
@@ -312,6 +345,7 @@ async function updateBook(id, data, usuarioId, ipOrigen) {
         data.categoria_id !== undefined ? (data.categoria_id ? Number(data.categoria_id) : null) : current.categoria_id,
         data.autor_id !== undefined ? (data.autor_id ? Number(data.autor_id) : null) : current.autor_id,
         data.editorial_id !== undefined ? (data.editorial_id ? Number(data.editorial_id) : null) : current.editorial_id,
+        nextModalidad,
         nextEstado,
         id
       ]
@@ -631,6 +665,70 @@ async function saveUploadedCover({ dataUrl }, usuarioId, ipOrigen) {
   return { url: publicUrl };
 }
 
+async function listMyPublications(usuarioId) {
+  const [rows] = await pool.query(
+    `SELECT v.*,
+            (SELECT COUNT(*)
+             FROM detalle_pedidos dp
+             INNER JOIN pedidos p ON dp.pedido_id = p.id
+             WHERE dp.libro_id = v.id AND p.estado != 'CANCELADO') AS veces_adquirido,
+            (SELECT COUNT(*)
+             FROM auditoria_acciones a
+             WHERE a.entidad = 'libros' AND a.entidad_id = v.id AND a.accion = 'LECTURA_LIBRO_DIGITAL') AS total_lecturas,
+            (SELECT COUNT(*)
+             FROM auditoria_acciones a
+             WHERE a.entidad = 'libros' AND a.entidad_id = v.id AND a.accion = 'ALERTA_SEGURIDAD_LECTOR') AS alertas_seguridad
+     FROM vw_catalogo_libros v
+     WHERE v.publicado_por = ? AND v.estado != 'DESCONTINUADO'
+     ORDER BY v.creado_en DESC`,
+    [usuarioId]
+  );
+  return rows;
+}
+
+async function getMyPublicationForEditor(id, usuarioId, userPerms = []) {
+  const [rows] = await pool.query('SELECT * FROM libros WHERE id = ?', [id]);
+  if (rows.length === 0) {
+    throw new AppError('Libro no encontrado', 404);
+  }
+  const book = rows[0];
+  const isStaff = userPerms.includes('CATALOGO_EDITAR');
+  if (book.publicado_por !== usuarioId && !isStaff) {
+    throw new AppError('No tienes permiso para editar esta publicacion', 403);
+  }
+  return book;
+}
+
+async function createMyPublication(data, usuarioId, ipOrigen) {
+  return createBook(
+    {
+      ...data,
+      publicado_por: usuarioId,
+      archivo_digital_url: null
+    },
+    usuarioId,
+    ipOrigen
+  );
+}
+
+async function updateMyPublication(id, data, usuarioId, userPerms = [], ipOrigen) {
+  await getMyPublicationForEditor(id, usuarioId, userPerms);
+  return updateBook(
+    id,
+    {
+      ...data,
+      archivo_digital_url: null
+    },
+    usuarioId,
+    ipOrigen
+  );
+}
+
+async function deleteMyPublication(id, usuarioId, userPerms = [], ipOrigen) {
+  await getMyPublicationForEditor(id, usuarioId, userPerms);
+  return deleteBook(id, usuarioId, ipOrigen);
+}
+
 module.exports = {
   listBooks,
   getBookById,
@@ -639,6 +737,11 @@ module.exports = {
   createBook,
   updateBook,
   deleteBook,
+  listMyPublications,
+  getMyPublicationForEditor,
+  createMyPublication,
+  updateMyPublication,
+  deleteMyPublication,
   addOrUpdateReview,
   getMyFavorites,
   toggleFavorite,

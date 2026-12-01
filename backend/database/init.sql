@@ -178,6 +178,8 @@ CREATE TABLE IF NOT EXISTS libros (
   categoria_id INT NULL,
   autor_id INT NULL,
   editorial_id INT NULL,
+  publicado_por CHAR(36) NULL,
+  modalidad_oferta ENUM('VENTA', 'ALQUILER', 'VENTA_ALQUILER', 'COMPARTIDO') NOT NULL DEFAULT 'VENTA_ALQUILER',
   estado ENUM('DISPONIBLE', 'AGOTADO', 'DESCONTINUADO') NOT NULL DEFAULT 'DISPONIBLE',
   creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   actualizado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -188,6 +190,7 @@ CREATE TABLE IF NOT EXISTS libros (
   KEY idx_libros_categoria (categoria_id),
   KEY idx_libros_autor (autor_id),
   KEY idx_libros_editorial (editorial_id),
+  KEY idx_libros_publicador (publicado_por),
   KEY idx_libros_estado (estado),
   CONSTRAINT fk_libros_formato
     FOREIGN KEY (formato_id) REFERENCES formatos (id)
@@ -204,6 +207,10 @@ CREATE TABLE IF NOT EXISTS libros (
   CONSTRAINT fk_libros_editorial
     FOREIGN KEY (editorial_id) REFERENCES editoriales (id)
     ON DELETE RESTRICT
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_libros_publicador
+    FOREIGN KEY (publicado_por) REFERENCES usuarios (id)
+    ON DELETE SET NULL
     ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -510,6 +517,9 @@ SELECT
   l.portada_url,
   l.dias_alquiler,
   (l.contenido_digital IS NOT NULL AND CHAR_LENGTH(l.contenido_digital) > 0) AS tiene_contenido_digital,
+  l.publicado_por,
+  CASE WHEN l.publicado_por IS NULL THEN 'Libreria Danzara' ELSE CONCAT(u.nombre, ' ', u.apellido) END AS publicador_nombre,
+  l.modalidad_oferta,
   l.estado,
   c.id AS categoria_id,
   c.nombre AS categoria_nombre,
@@ -527,12 +537,13 @@ INNER JOIN formatos f ON l.formato_id = f.id
 LEFT JOIN categorias c ON l.categoria_id = c.id
 LEFT JOIN autores a ON l.autor_id = a.id
 LEFT JOIN editoriales e ON l.editorial_id = e.id
+LEFT JOIN usuarios u ON l.publicado_por = u.id
 LEFT JOIN resenas r ON l.id = r.libro_id
 GROUP BY
   l.id, l.titulo, l.isbn, l.sinopsis, l.anio_publicacion,
   l.idioma, l.paginas, f.id, f.codigo, f.nombre, f.requiere_stock,
   l.precio_venta, l.precio_alquiler, l.stock_fisico, l.stock_minimo,
-  l.portada_url, l.dias_alquiler, l.estado,
+  l.portada_url, l.dias_alquiler, l.publicado_por, u.nombre, u.apellido, l.modalidad_oferta, l.estado,
   c.id, c.nombre, c.slug,
   a.id, a.nombre,
   e.id, e.nombre,
@@ -567,7 +578,8 @@ INSERT IGNORE INTO permisos (id, codigo, modulo, nombre, descripcion) VALUES
   (15, 'COMPRAR_LIBROS', 'Cliente', 'Comprar libros', 'Agregar libros para compra y confirmar pedidos'),
   (16, 'ALQUILAR_LIBROS', 'Cliente', 'Alquilar libros', 'Solicitar alquiler temporal de libros'),
   (17, 'LEER_LIBROS_DIGITALES', 'Cliente', 'Leer libros digitales', 'Visualizar contenido en pantalla de libros comprados o alquilados'),
-  (18, 'ESCRIBIR_RESENAS', 'Cliente', 'Publicar resenas', 'Calificar y comentar libros del catalogo');
+  (18, 'ESCRIBIR_RESENAS', 'Cliente', 'Publicar resenas', 'Calificar y comentar libros del catalogo'),
+  (19, 'PUBLICAR_LIBROS_PROPIOS', 'Publicaciones', 'Publicar y ofrecer libros propios', 'Permite al usuario autorizado subir libros, compartirlos o ofrecerlos en alquiler con proteccion anti-captura');
 
 -- Todos los permisos para ADMIN
 INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)

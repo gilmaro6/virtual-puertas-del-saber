@@ -211,6 +211,20 @@ const openApiSpec = {
         responses: { 201: { description: 'Portada guardada en /uploads/covers' } }
       }
     },
+    '/books/my-publications': {
+      get: {
+        tags: ['Catalogo'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Listar libros propios publicados por el cliente autorizado (PUBLICAR_LIBROS_PROPIOS)',
+        responses: { 200: { description: 'Lista de publicaciones y metricas de seguridad' } }
+      },
+      post: {
+        tags: ['Catalogo'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Publicar libro propio para compartir gratis, alquilar o vender con proteccion de visor',
+        responses: { 201: { description: 'Libro publicado en catalogo' } }
+      }
+    },
     '/books/{id}': {
       get: {
         tags: ['Catalogo'],

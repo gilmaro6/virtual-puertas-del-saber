@@ -63,6 +63,51 @@ async function deleteBook(req, res, next) {
   }
 }
 
+async function listMyPublications(req, res, next) {
+  try {
+    const items = await bookService.listMyPublications(req.user.id);
+    res.status(200).json({ status: 'ok', data: items });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function getMyPublicationForEditor(req, res, next) {
+  try {
+    const book = await bookService.getMyPublicationForEditor(req.params.id, req.user.id, req.user.permisos);
+    res.status(200).json({ status: 'ok', data: book });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function createMyPublication(req, res, next) {
+  try {
+    const book = await bookService.createMyPublication(req.body, req.user.id, req.ip);
+    res.status(201).json({ status: 'ok', message: 'Tu libro fue publicado con proteccion en el catalogo', data: book });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function updateMyPublication(req, res, next) {
+  try {
+    const book = await bookService.updateMyPublication(req.params.id, req.body, req.user.id, req.user.permisos, req.ip);
+    res.status(200).json({ status: 'ok', message: 'Tu publicacion fue actualizada correctamente', data: book });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function deleteMyPublication(req, res, next) {
+  try {
+    await bookService.deleteMyPublication(req.params.id, req.user.id, req.user.permisos, req.ip);
+    res.status(200).json({ status: 'ok', message: 'Publicacion retirada del catalogo' });
+  } catch (error) {
+    next(error);
+  }
+}
+
 async function addOrUpdateReview(req, res, next) {
   try {
     const book = await bookService.addOrUpdateReview(req.params.id, req.user.id, req.body);
@@ -219,6 +264,11 @@ module.exports = {
   createBook,
   updateBook,
   deleteBook,
+  listMyPublications,
+  getMyPublicationForEditor,
+  createMyPublication,
+  updateMyPublication,
+  deleteMyPublication,
   addOrUpdateReview,
   getMyFavorites,
   toggleFavorite,

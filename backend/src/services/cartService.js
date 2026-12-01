@@ -41,7 +41,7 @@ async function addItem(usuarioId, { libro_id, tipo_operacion = 'COMPRA', cantida
   }
 
   const [books] = await pool.query(
-    `SELECT l.id, l.titulo, f.codigo AS formato, f.requiere_stock, l.stock_fisico, l.estado
+    `SELECT l.id, l.titulo, f.codigo AS formato, f.requiere_stock, l.stock_fisico, l.estado, l.modalidad_oferta
      FROM libros l
      INNER JOIN formatos f ON l.formato_id = f.id
      WHERE l.id = ?`,
@@ -55,6 +55,16 @@ async function addItem(usuarioId, { libro_id, tipo_operacion = 'COMPRA', cantida
   const book = books[0];
   if (book.estado === 'DESCONTINUADO') {
     throw new AppError('Este libro no se encuentra disponible', 400);
+  }
+
+  if (book.modalidad_oferta === 'COMPARTIDO') {
+    throw new AppError('Este libro es de lectura compartida gratuita; abrelo directamente en el Visor Seguro', 400);
+  }
+  if (tipo_operacion === 'COMPRA' && book.modalidad_oferta === 'ALQUILER') {
+    throw new AppError('Este libro se ofrece unicamente en modalidad de alquiler', 400);
+  }
+  if (tipo_operacion === 'ALQUILER' && book.modalidad_oferta === 'VENTA') {
+    throw new AppError('Este libro se ofrece unicamente para compra', 400);
   }
 
   const [existing] = await pool.query(

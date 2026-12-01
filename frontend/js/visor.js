@@ -64,15 +64,23 @@ function enableContentProtection() {
     const blockedCombo =
       key === 'printscreen' ||
       key === 'f12' ||
-      (e.ctrlKey && ['p', 's', 'u', 'c'].includes(key)) ||
+      (e.metaKey && e.shiftKey) ||
+      (e.ctrlKey && ['a', 'p', 's', 'u', 'c', 'x'].includes(key)) ||
       (e.ctrlKey && e.shiftKey && ['i', 'j', 'c', 's'].includes(key));
 
     if (blockedCombo) {
       e.preventDefault();
       readerWrapper.classList.add('reader-blurred');
       showSecurityWarning('Accion bloqueada: impresion, descarga o captura de pantalla no permitida.');
-      reportSecurityEvent(`ATAJO_BLOQUEADO_${key.toUpperCase()}`);
+      reportSecurityEvent(`ATAJO_BLOQUEADO_${(key || 'CAPTURA').toUpperCase()}`);
     }
+  });
+
+  window.addEventListener('beforeprint', (e) => {
+    e.preventDefault();
+    readerWrapper.classList.add('reader-blurred');
+    showSecurityWarning('La impresion de obras protegidas esta deshabilitada.');
+    reportSecurityEvent('INTENTO_IMPRESION');
   });
 
   window.addEventListener('blur', () => {
@@ -91,8 +99,9 @@ function enableContentProtection() {
   });
 }
 
-function renderWatermark(lector) {
-  const stamp = `${lector.nombre} · ${lector.email} · ${new Date().toLocaleDateString('es-CO')}`;
+function renderWatermark(lector, libro) {
+  const owner = libro && libro.publicador_nombre ? ` · Propiedad: ${libro.publicador_nombre}` : '';
+  const stamp = `${lector.nombre} · ${lector.email}${owner} · ${new Date().toLocaleDateString('es-CO')}`;
   watermarkLayer.innerHTML = Array.from({ length: 12 })
     .map(() => `<div class="watermark-item">${stamp}</div>`)
     .join('');
@@ -348,14 +357,18 @@ async function initReader() {
 
     readerBook = libro;
     document.title = `${libro.titulo} | Visor Danzara`;
-    renderWatermark(lector);
+    renderWatermark(lector, libro);
     enableContentProtection();
 
     readerAccessBadge = acceso.tipo === 'ALQUILER'
       ? `Alquiler vigente hasta ${formatDate(acceso.fecha_vencimiento)}`
       : acceso.tipo === 'COMPRA'
         ? 'Compra permanente'
-        : 'Vista de administracion';
+        : acceso.tipo === 'PROPIETARIO'
+          ? 'Tu publicacion protegida'
+          : acceso.tipo === 'COMPARTIDO'
+            ? 'Lectura compartida protegida'
+            : 'Vista de administracion';
 
     chapters = parseChapters(libro.contenido_digital);
     chapterSelect.innerHTML = chapters.map((ch, i) => `<option value="${i}">${i + 1}. ${ch.title}</option>`).join('');

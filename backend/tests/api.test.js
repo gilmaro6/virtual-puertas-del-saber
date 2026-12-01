@@ -138,6 +138,21 @@ test('validateBookPayload rechaza precios negativos en creacion de libro', () =>
   assert.equal(err.statusCode, 400);
 });
 
+test('validateBookPayload valida modalidad_oferta en publicaciones propias', () => {
+  let errInvalid;
+  validateBookPayload({ method: 'POST', body: { titulo: 'Obra', modalidad_oferta: 'REGALO_NO_VALIDO' } }, {}, (e) => {
+    errInvalid = e;
+  });
+  assert.ok(errInvalid);
+  assert.equal(errInvalid.statusCode, 400);
+
+  let errValid;
+  validateBookPayload({ method: 'POST', body: { titulo: 'Obra Compartida', modalidad_oferta: 'COMPARTIDO', precio_venta: 0 } }, {}, (e) => {
+    errValid = e;
+  });
+  assert.equal(errValid, undefined);
+});
+
 test('validateOrderPayload rechaza metodos de pago no soportados', () => {
   let err;
   validateOrderPayload({ body: { metodo_pago: 'BITCOIN' } }, {}, (e) => {

@@ -88,7 +88,7 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
 
     const [cartRows] = await connection.query(
       `SELECT ci.libro_id, ci.tipo_operacion, ci.cantidad,
-              l.titulo, f.codigo AS formato, f.requiere_stock, l.precio_venta, l.precio_alquiler, l.stock_fisico, l.dias_alquiler, l.estado
+              l.titulo, f.codigo AS formato, f.requiere_stock, l.precio_venta, l.precio_alquiler, l.stock_fisico, l.dias_alquiler, l.estado, l.modalidad_oferta
        FROM carrito_items ci
        INNER JOIN libros l ON ci.libro_id = l.id
        INNER JOIN formatos f ON l.formato_id = f.id
@@ -107,6 +107,15 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
     for (const item of cartRows) {
       if (item.estado === 'DESCONTINUADO') {
         throw new AppError(`El libro "${item.titulo}" ya no esta disponible`, 400);
+      }
+      if (item.modalidad_oferta === 'COMPARTIDO') {
+        throw new AppError(`El libro "${item.titulo}" es gratuito y se lee directamente sin pasar por caja`, 400);
+      }
+      if (item.tipo_operacion === 'COMPRA' && item.modalidad_oferta === 'ALQUILER') {
+        throw new AppError(`El libro "${item.titulo}" solo se ofrece en alquiler`, 400);
+      }
+      if (item.tipo_operacion === 'ALQUILER' && item.modalidad_oferta === 'VENTA') {
+        throw new AppError(`El libro "${item.titulo}" solo se ofrece para venta`, 400);
       }
 
       if (item.requiere_stock && item.stock_fisico < item.cantidad) {
@@ -269,9 +278,11 @@ async function getMyOrders(usuarioId) {
 
 async function getMyRentals(usuarioId) {
   const [rows] = await pool.query(
-    `SELECT pa.*, l.titulo, l.formato, l.portada_url, l.archivo_digital_url
+    `SELECT pa.*, l.titulo, f.codigo AS formato, f.nombre AS formato_nombre,
+            l.portada_url, l.archivo_digital_url
      FROM prestamos_alquileres pa
      INNER JOIN libros l ON pa.libro_id = l.id
+     INNER JOIN formatos f ON l.formato_id = f.id
      WHERE pa.usuario_id = ?
      ORDER BY pa.fecha_inicio DESC`,
     [usuarioId]
@@ -840,16 +851,33 @@ async function getMyLibrary(usuarioId) {
     [usuarioId, usuarioId]
   );
 
-  return [...purchased, ...rented];
+  const [ownBooks] = await pool.query(
+    `SELECT l.id AS libro_id, l.titulo, l.portada_url, a.nombre AS autor_nombre,
+            'PROPIO' AS tipo_acceso, NULL AS fecha_vencimiento, 'ACTIVO' AS estado_acceso,
+            (l.contenido_digital IS NOT NULL AND CHAR_LENGTH(l.contenido_digital) > 0) AS tiene_contenido_digital,
+            COALESCE(pl.porcentaje, 0) AS progreso_porcentaje,
+            COALESCE(pl.capitulo_actual, 0) AS capitulo_actual
+     FROM libros l
+     LEFT JOIN autores a ON l.autor_id = a.id
+     LEFT JOIN progreso_lectura pl ON pl.usuario_id = ? AND pl.libro_id = l.id
+     WHERE l.publicado_por = ? AND l.estado != 'DESCONTINUADO'
+     ORDER BY l.creado_en DESC`,
+    [usuarioId, usuarioId]
+  );
+
+  return [...ownBooks, ...purchased, ...rented];
 }
 
 async function getBookForReader(bookId, user, ipOrigen) {
   const [books] = await pool.query(
     `SELECT l.id, l.titulo, l.isbn, l.contenido_digital, l.portada_url,
-            a.nombre AS autor_nombre, e.nombre AS editorial_nombre
+            l.publicado_por, l.modalidad_oferta,
+            a.nombre AS autor_nombre, e.nombre AS editorial_nombre,
+            CASE WHEN l.publicado_por IS NULL THEN 'Libreria Danzara' ELSE CONCAT(pub.nombre, ' ', pub.apellido) END AS publicador_nombre
      FROM libros l
      LEFT JOIN autores a ON l.autor_id = a.id
      LEFT JOIN editoriales e ON l.editorial_id = e.id
+     LEFT JOIN usuarios pub ON l.publicado_por = pub.id
      WHERE l.id = ?`,
     [bookId]
   );
@@ -864,10 +892,16 @@ async function getBookForReader(bookId, user, ipOrigen) {
   }
 
   const isStaff = (user.permisos || []).includes('CATALOGO_EDITAR');
-  let accessType = isStaff ? 'ADMINISTRACION' : null;
+  let accessType = null;
   let expiresAt = null;
 
-  if (!isStaff) {
+  if (book.publicado_por && book.publicado_por === user.id) {
+    accessType = 'PROPIETARIO';
+  } else if (isStaff) {
+    accessType = 'ADMINISTRACION';
+  } else if (book.modalidad_oferta === 'COMPARTIDO') {
+    accessType = 'COMPARTIDO';
+  } else {
     const [purchases] = await pool.query(
       `SELECT dp.id FROM detalle_pedidos dp
        INNER JOIN pedidos p ON dp.pedido_id = p.id

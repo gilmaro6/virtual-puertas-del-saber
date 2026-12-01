@@ -41,27 +41,40 @@ function showAlert(message, type = 'info', target = alertContainer) {
   bootstrap.Toast.getOrCreateInstance(toastEl, { delay: 4000 }).show();
 }
 
+function hasUserPerm(permCode) {
+  const user = getStoredUser();
+  if (!user) return false;
+  if (user.rol === 'ADMIN') return true;
+  return (user.permisos || []).includes(permCode);
+}
+
 function updateAuthUI() {
   const user = getStoredUser();
   const authButtons = document.getElementById('authButtons');
   const userMenu = document.getElementById('userMenu');
   const userNameBtn = document.getElementById('userNameBtn');
   const adminLink = document.getElementById('adminLink');
+  const myPubBtn = document.getElementById('openMyPublicationsBtn');
+  const heroPubBtn = document.getElementById('heroPublishBtn');
 
   if (user) {
     authButtons.classList.add('d-none');
     userMenu.classList.remove('d-none');
     userNameBtn.textContent = `${user.nombre} (${user.rol})`;
-    const canAdmin = user.rol === 'ADMIN' || (user.permisos || []).includes('PANEL_ADMIN_ACCESO');
-    if (canAdmin) {
+    if (hasUserPerm('PANEL_ADMIN_ACCESO')) {
       adminLink.classList.remove('d-none');
     } else {
       adminLink.classList.add('d-none');
     }
+    const canPublish = hasUserPerm('PUBLICAR_LIBROS_PROPIOS');
+    if (myPubBtn) myPubBtn.classList.toggle('d-none', !canPublish);
+    if (heroPubBtn) heroPubBtn.classList.toggle('d-none', !canPublish);
   } else {
     authButtons.classList.remove('d-none');
     userMenu.classList.add('d-none');
     adminLink.classList.add('d-none');
+    if (myPubBtn) myPubBtn.classList.add('d-none');
+    if (heroPubBtn) heroPubBtn.classList.add('d-none');
   }
 }
 
@@ -79,11 +92,15 @@ function selectCategoryPill(catId) {
   loadBooks();
 }
 
+let catalogMeta = { categorias: [], autores: [], editoriales: [], formatos: [] };
+
 async function loadMetadata() {
   try {
     const res = await apiRequest('/books/meta');
-    const categories = res.data.categorias || [];
-    const formats = res.data.formatos || [];
+    catalogMeta = res.data || { categorias: [], autores: [], editoriales: [], formatos: [] };
+    const categories = catalogMeta.categorias || [];
+    const formats = catalogMeta.formatos || [];
+    const authors = catalogMeta.autores || [];
 
     categories.forEach((cat) => {
       const opt = document.createElement('option');
@@ -98,6 +115,21 @@ async function loadMetadata() {
       opt.textContent = fmt.nombre;
       formatFilter.appendChild(opt);
     });
+
+    const fillPubSelect = (id, list, placeholder) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.innerHTML = placeholder ? `<option value="">${placeholder}</option>` : '';
+      list.forEach((item) => {
+        const opt = document.createElement('option');
+        opt.value = item.id;
+        opt.textContent = item.nombre;
+        el.appendChild(opt);
+      });
+    };
+    fillPubSelect('pubCategoria', categories, 'Seleccionar categoria...');
+    fillPubSelect('pubAutor', authors, 'Autor o publicador propio...');
+    fillPubSelect('pubFormato', formats, null);
 
     categoryPills.innerHTML = [
       `<button type="button" class="category-pill active" data-cat="" onclick="selectCategoryPill('')"><i class="bi bi-grid"></i> Todas</button>`,
@@ -243,6 +275,115 @@ async function loadBooks() {
       return;
     }
 
+function openSharedReader(bookId) {
+  if (!getToken()) {
+    showAlert('Inicia sesion para abrir este libro en el Visor Seguro.', 'info');
+    new bootstrap.Modal(document.getElementById('authModal')).show();
+    return;
+  }
+  window.location.href = `visor.html?bookId=${bookId}`;
+}
+
+async function shareBook(bookId, bookTitle) {
+  const shareUrl = `${window.location.origin}${window.location.pathname}?bookId=${bookId}`;
+  try {
+    await navigator.clipboard.writeText(shareUrl);
+    showAlert(`Enlace de <strong>${bookTitle}</strong> copiado para compartir.`, 'success');
+  } catch {
+    showAlert(`Enlace para compartir: ${shareUrl}`, 'info');
+  }
+}
+
+function getBookOfferPriceHtml(book) {
+  const mod = book.modalidad_oferta || 'VENTA_ALQUILER';
+  if (mod === 'COMPARTIDO') {
+    return '<div class="small mb-2"><span class="badge bg-success-subtle text-success border"><i class="bi bi-shield-check"></i> Lectura compartida gratis</span></div>';
+  }
+  if (mod === 'ALQUILER') {
+    return `<div class="d-flex justify-content-between small mb-2"><span>Alquiler: <strong class="price-tag">${formatCurrency(book.precio_alquiler)}</strong></span><span class="badge bg-info-subtle text-dark">Solo Alquiler</span></div>`;
+  }
+  if (mod === 'VENTA') {
+    return `<div class="d-flex justify-content-between small mb-2"><span>Compra: <strong class="price-tag">${formatCurrency(book.precio_venta)}</strong></span><span class="badge bg-primary-subtle text-primary">Solo Venta</span></div>`;
+  }
+  return `
+    <div class="d-flex justify-content-between small mb-2">
+      <span>Compra: <strong class="price-tag">${formatCurrency(book.precio_venta)}</strong></span>
+      <span>Alquiler: <strong>${formatCurrency(book.precio_alquiler)}</strong></span>
+    </div>
+  `;
+}
+
+function getBookActionButtonsHtml(book) {
+  const mod = book.modalidad_oferta || 'VENTA_ALQUILER';
+  const safeTitle = String(book.titulo || '').replace(/'/g, "\\'");
+
+  if (mod === 'COMPARTIDO') {
+    return `
+      <button class="btn btn-success btn-sm flex-grow-1" onclick="openSharedReader('${book.id}')">
+        <i class="bi bi-book-half"></i> Leer gratis
+      </button>
+      <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Copiar enlace para compartir">
+        <i class="bi bi-share"></i>
+      </button>
+      <button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle">
+        <i class="bi bi-eye"></i>
+      </button>
+    `;
+  }
+
+  if (mod === 'ALQUILER') {
+    return `
+      <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'ALQUILER', true)">
+        <i class="bi bi-journal-check"></i> Alquilar
+      </button>
+      <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', 'ALQUILER', false)" title="Agregar alquiler al carrito">
+        <i class="bi bi-cart-plus"></i>
+      </button>
+      <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Compartir">
+        <i class="bi bi-share"></i>
+      </button>
+      <button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle">
+        <i class="bi bi-eye"></i>
+      </button>
+    `;
+  }
+
+  if (mod === 'VENTA') {
+    return `
+      <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'COMPRA', true)">
+        <i class="bi bi-bag-check"></i> Comprar
+      </button>
+      <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', 'COMPRA', false)" title="Agregar al carrito">
+        <i class="bi bi-cart-plus"></i>
+      </button>
+      <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Compartir">
+        <i class="bi bi-share"></i>
+      </button>
+      <button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle">
+        <i class="bi bi-eye"></i>
+      </button>
+    `;
+  }
+
+  return `
+    <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'COMPRA', true)">
+      <i class="bi bi-bag-check"></i> Comprar
+    </button>
+    <button class="btn btn-outline-primary btn-sm" onclick="addToCart('${book.id}', 'ALQUILER', true)">
+      Alquilar
+    </button>
+    <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', 'COMPRA', false)" title="Agregar al carrito y seguir viendo">
+      <i class="bi bi-cart-plus"></i>
+    </button>
+    <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Compartir">
+      <i class="bi bi-share"></i>
+    </button>
+    <button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle">
+      <i class="bi bi-eye"></i>
+    </button>
+  `;
+}
+
     booksGrid.innerHTML = items.map((book) => {
       const isFav = favoriteBookIds.has(book.id);
       return `
@@ -264,27 +405,12 @@ async function loadBooks() {
                 <span class="small text-warning fw-semibold"><i class="bi bi-star-fill"></i> ${book.calificacion_promedio}</span>
               </div>
               <h6 class="card-title book-title fw-bold mb-1">${book.titulo}</h6>
-              <p class="text-muted small mb-1">${book.autor_nombre || 'Autor por definir'}</p>
-              <p class="card-text small text-secondary flex-grow-1 mb-2">${book.sinopsis ? book.sinopsis.slice(0, 75) + '...' : ''}</p>
+              <p class="text-muted small mb-1">${book.autor_nombre || (book.publicado_por ? book.publicador_nombre : 'Autor por definir')}</p>
+              ${book.publicado_por ? `<div class="small text-primary fw-medium mb-1"><i class="bi bi-person-badge"></i> Ofrecido por: ${book.publicador_nombre}</div>` : ''}
+              <p class="card-text small text-secondary flex-grow-1 mb-2">${book.sinopsis ? book.sinopsis.slice(0, 70) + '...' : ''}</p>
               <div class="border-top pt-2 mt-auto">
-                <div class="d-flex justify-content-between small mb-2">
-                  <span>Compra: <strong class="price-tag">${formatCurrency(book.precio_venta)}</strong></span>
-                  <span>Alquiler: <strong>${formatCurrency(book.precio_alquiler)}</strong></span>
-                </div>
-                <div class="d-flex gap-1">
-                  <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'COMPRA', true)">
-                    <i class="bi bi-bag-check"></i> Comprar
-                  </button>
-                  <button class="btn btn-outline-primary btn-sm" onclick="addToCart('${book.id}', 'ALQUILER', true)">
-                    Alquilar
-                  </button>
-                  <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', 'COMPRA', false)" title="Agregar al carrito y seguir viendo">
-                    <i class="bi bi-cart-plus"></i>
-                  </button>
-                  <button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle">
-                    <i class="bi bi-eye"></i>
-                  </button>
-                </div>
+                ${getBookOfferPriceHtml(book)}
+                <div class="d-flex gap-1">${getBookActionButtonsHtml(book)}</div>
               </div>
             </div>
           </div>
@@ -511,9 +637,13 @@ async function openBookDetail(bookId) {
       <div class="row g-3 mb-3">
         ${book.portada_url ? `<div class="col-md-4"><img src="${resolveAssetUrl(book.portada_url)}" alt="${book.titulo}" class="img-fluid rounded border"></div>` : ''}
         <div class="${book.portada_url ? 'col-md-8' : 'col-12'}">
-          <p><strong>Autor:</strong> ${book.autor_nombre || 'N/A'} | <strong>Editorial:</strong> ${book.editorial_nombre || 'N/A'}</p>
-          <p><strong>ISBN:</strong> ${book.isbn || 'N/A'} | <strong>Formato:</strong> ${book.formato} | <strong>Stock fisico:</strong> ${book.stock_fisico}</p>
+          ${book.publicado_por ? `<span class="badge bg-primary-subtle text-primary border mb-2"><i class="bi bi-person-badge"></i> Publicado y protegido por ${book.publicador_nombre}</span>` : ''}
+          <p class="mb-1"><strong>Autor:</strong> ${book.autor_nombre || book.publicador_nombre || 'N/A'} | <strong>Editorial:</strong> ${book.editorial_nombre || 'Independiente / Danzara'}</p>
+          <p class="mb-2"><strong>ISBN:</strong> ${book.isbn || 'N/A'} | <strong>Formato:</strong> ${book.formato} | <strong>Stock fisico:</strong> ${book.stock_fisico}</p>
           <p>${book.sinopsis || 'Sin descripcion disponible.'}</p>
+          <div class="d-flex flex-wrap gap-2 mt-2">
+            ${getBookActionButtonsHtml(book)}
+          </div>
         </div>
       </div>
       <hr>
@@ -1312,7 +1442,7 @@ document.getElementById('openLibraryBtn').addEventListener('click', async (e) =>
                 <div class="d-flex justify-content-between align-items-start gap-2">
                   <div>
                     <h6 class="fw-bold mb-1">${item.titulo}</h6>
-                    <span class="badge bg-${item.tipo_acceso === 'COMPRA' ? 'primary' : 'info text-dark'}">${item.tipo_acceso}</span>
+                    <span class="badge bg-${item.tipo_acceso === 'COMPRA' ? 'primary' : item.tipo_acceso === 'PROPIO' ? 'dark' : 'info text-dark'}">${item.tipo_acceso}</span>
                     <span class="badge bg-${item.estado_acceso === 'ACTIVO' ? 'success' : 'secondary'}">${item.estado_acceso}</span>
                     ${item.fecha_vencimiento ? `<div class="small text-muted mt-1">Vence: ${formatDate(item.fecha_vencimiento)}</div>` : ''}
                   </div>
@@ -1431,6 +1561,282 @@ async function openClientOrderTimeline(orderId) {
   }
 }
 
+// --- Mis Publicaciones (Clientes Autorizados) ---
+
+function updatePubFormFields() {
+  const mod = document.getElementById('pubModalidad').value;
+  const ventaGroup = document.getElementById('pubVentaGroup');
+  const alqGroup = document.getElementById('pubAlquilerGroup');
+  const diasGroup = document.getElementById('pubDiasGroup');
+  const stockGroup = document.getElementById('pubStockGroup');
+
+  const ventaInput = document.getElementById('pubPrecioVenta');
+  const alqInput = document.getElementById('pubPrecioAlquiler');
+
+  if (mod === 'COMPARTIDO') {
+    ventaGroup.classList.add('d-none');
+    alqGroup.classList.add('d-none');
+    diasGroup.classList.add('d-none');
+    ventaInput.value = 0;
+    alqInput.value = 0;
+  } else if (mod === 'ALQUILER') {
+    ventaGroup.classList.add('d-none');
+    alqGroup.classList.remove('d-none');
+    diasGroup.classList.remove('d-none');
+    ventaInput.value = 0;
+  } else if (mod === 'VENTA') {
+    ventaGroup.classList.remove('d-none');
+    alqGroup.classList.add('d-none');
+    diasGroup.classList.add('d-none');
+    alqInput.value = 0;
+  } else {
+    ventaGroup.classList.remove('d-none');
+    alqGroup.classList.remove('d-none');
+    diasGroup.classList.remove('d-none');
+  }
+
+  const fmtId = document.getElementById('pubFormato').value;
+  const fmt = (catalogMeta.formatos || []).find((f) => String(f.id) === String(fmtId));
+  const requiresStock = fmt ? Boolean(fmt.requiere_stock) : false;
+  stockGroup.classList.toggle('d-none', !requiresStock);
+}
+
+function updatePubCoverPreview(url) {
+  const box = document.getElementById('pubCoverPreviewBox');
+  const img = document.getElementById('pubCoverPreview');
+  if (url && url.trim()) {
+    img.src = resolveAssetUrl(url.trim());
+    box.classList.remove('d-none');
+  } else {
+    img.src = '';
+    box.classList.add('d-none');
+  }
+}
+
+function resetPublicationForm() {
+  document.getElementById('myPublicationForm').reset();
+  document.getElementById('pubBookId').value = '';
+  document.getElementById('pubFormTitle').textContent = 'Publicar Nuevo Libro';
+  document.getElementById('pubSubmitBtn').innerHTML = '<i class="bi bi-cloud-upload"></i> Publicar Libro en Danzara';
+  document.getElementById('pubCancelEditBtn').classList.add('d-none');
+  document.getElementById('pubDiasAlquiler').value = 15;
+  document.getElementById('pubPrecioAlquiler').value = 10000;
+  document.getElementById('pubStock').value = 5;
+  document.getElementById('pubCoverStatus').textContent = 'JPG, PNG o WEBP (max. 2 MB).';
+  updatePubCoverPreview('');
+  updatePubFormFields();
+}
+
+async function loadMyPublications() {
+  const listEl = document.getElementById('myPublicationsList');
+  listEl.innerHTML = '<p class="text-muted small">Cargando tus publicaciones...</p>';
+  try {
+    const res = await apiRequest('/books/my-publications');
+    const items = res.data || [];
+    if (items.length === 0) {
+      listEl.innerHTML = '<div class="alert alert-light border text-center small mb-0">Aun no has publicado libros propios. Usa el formulario para subir tu primera obra protegida.</div>';
+      return;
+    }
+
+    const modLabels = {
+      COMPARTIDO: 'Compartido Gratis',
+      ALQUILER: 'Solo Alquiler',
+      VENTA_ALQUILER: 'Venta y Alquiler',
+      VENTA: 'Solo Venta'
+    };
+
+    listEl.innerHTML = items.map((b) => {
+      const safeTitle = String(b.titulo || '').replace(/'/g, "\\'");
+      return `
+        <div class="card border">
+          <div class="card-body p-2 d-flex gap-2 align-items-start">
+            ${b.portada_url
+              ? `<img src="${resolveAssetUrl(b.portada_url)}" alt="${b.titulo}" class="book-thumb">`
+              : '<div class="book-thumb d-flex align-items-center justify-content-center bg-light text-muted"><i class="bi bi-journal-bookmark"></i></div>'
+            }
+            <div class="flex-grow-1 min-w-0">
+              <div class="d-flex justify-content-between align-items-start gap-2">
+                <strong class="small text-truncate">${b.titulo}</strong>
+                <span class="badge bg-${b.estado === 'DISPONIBLE' ? 'success' : 'warning'}">${b.estado}</span>
+              </div>
+              <div class="small text-muted mb-1">
+                <span class="badge bg-light text-dark border">${b.formato}</span>
+                <span class="badge bg-primary-subtle text-primary">${modLabels[b.modalidad_oferta] || b.modalidad_oferta}</span>
+                ${b.modalidad_oferta !== 'COMPARTIDO'
+                  ? `<span class="ms-1">Alq: ${formatCurrency(b.precio_alquiler)} · Vta: ${formatCurrency(b.precio_venta)}</span>`
+                  : ''
+                }
+              </div>
+              <div class="small text-secondary mb-2">
+                <span class="me-2"><i class="bi bi-bag-check"></i> ${b.veces_adquirido || 0} adquir.</span>
+                <span class="me-2"><i class="bi bi-book-half"></i> ${b.total_lecturas || 0} lecturas</span>
+                <span class="text-${Number(b.alertas_seguridad) > 0 ? 'danger fw-semibold' : 'success'}">
+                  <i class="bi bi-shield-lock"></i> ${b.alertas_seguridad || 0} bloqueos captura
+                </span>
+              </div>
+              <div class="d-flex flex-wrap gap-1">
+                <a href="visor.html?bookId=${b.id}" target="_blank" class="btn btn-outline-secondary btn-sm py-0 px-2" title="Probar en Visor Seguro">
+                  <i class="bi bi-book-half"></i> Visor
+                </a>
+                <button type="button" class="btn btn-outline-primary btn-sm py-0 px-2" onclick="shareBook('${b.id}', '${safeTitle}')" title="Compartir enlace">
+                  <i class="bi bi-share"></i> Compartir
+                </button>
+                <button type="button" class="btn btn-outline-dark btn-sm py-0 px-2" onclick="editMyPublication('${b.id}')" title="Editar">
+                  <i class="bi bi-pencil"></i>
+                </button>
+                <button type="button" class="btn btn-outline-danger btn-sm py-0 px-2" onclick="deleteMyPublication('${b.id}')" title="Retirar">
+                  <i class="bi bi-trash"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  } catch (error) {
+    listEl.innerHTML = `<div class="alert alert-danger small mb-0">${error.message}</div>`;
+  }
+}
+
+async function editMyPublication(bookId) {
+  const pubAlert = document.getElementById('pubAlert');
+  pubAlert.innerHTML = '';
+  try {
+    const res = await apiRequest(`/books/my-publications/${bookId}`);
+    const b = res.data;
+    document.getElementById('pubBookId').value = b.id;
+    document.getElementById('pubFormTitle').textContent = 'Editar Publicacion Propia';
+    document.getElementById('pubSubmitBtn').innerHTML = '<i class="bi bi-save"></i> Guardar Cambios';
+    document.getElementById('pubCancelEditBtn').classList.remove('d-none');
+
+    document.getElementById('pubTitulo').value = b.titulo || '';
+    document.getElementById('pubCategoria').value = b.categoria_id || '';
+    document.getElementById('pubAutor').value = b.autor_id || '';
+    document.getElementById('pubFormato').value = b.formato_id || '';
+    document.getElementById('pubModalidad').value = b.modalidad_oferta || 'ALQUILER';
+    document.getElementById('pubPrecioVenta').value = Number(b.precio_venta) || 0;
+    document.getElementById('pubPrecioAlquiler').value = Number(b.precio_alquiler) || 0;
+    document.getElementById('pubDiasAlquiler').value = Number(b.dias_alquiler) || 15;
+    document.getElementById('pubStock').value = Number(b.stock_fisico) || 0;
+    document.getElementById('pubPortadaUrl').value = b.portada_url || '';
+    document.getElementById('pubSinopsis').value = b.sinopsis || '';
+    document.getElementById('pubContenidoDigital').value = b.contenido_digital || '';
+    updatePubCoverPreview(b.portada_url || '');
+    updatePubFormFields();
+  } catch (error) {
+    showAlert(error.message, 'danger', pubAlert);
+  }
+}
+
+async function deleteMyPublication(bookId) {
+  const pubAlert = document.getElementById('pubAlert');
+  try {
+    await apiRequest(`/books/my-publications/${bookId}`, { method: 'DELETE' });
+    showAlert('Publicacion retirada del catalogo.', 'info', pubAlert);
+    await loadMyPublications();
+    await loadBooks();
+  } catch (error) {
+    showAlert(error.message, 'danger', pubAlert);
+  }
+}
+
+function openMyPublicationsModal() {
+  document.getElementById('pubAlert').innerHTML = '';
+  resetPublicationForm();
+  loadMyPublications();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('myPublicationsModal')).show();
+}
+
+document.getElementById('openMyPublicationsBtn').addEventListener('click', (e) => {
+  e.preventDefault();
+  openMyPublicationsModal();
+});
+document.getElementById('heroPublishBtn').addEventListener('click', openMyPublicationsModal);
+document.getElementById('pubCancelEditBtn').addEventListener('click', resetPublicationForm);
+document.getElementById('pubModalidad').addEventListener('change', updatePubFormFields);
+document.getElementById('pubFormato').addEventListener('change', updatePubFormFields);
+document.getElementById('pubPortadaUrl').addEventListener('input', (e) => updatePubCoverPreview(e.target.value));
+
+document.getElementById('pubPortadaFile').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const statusEl = document.getElementById('pubCoverStatus');
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    statusEl.innerHTML = '<span class="text-danger">Solo se permiten imagenes JPG, PNG o WEBP.</span>';
+    e.target.value = '';
+    return;
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    statusEl.innerHTML = '<span class="text-danger">La imagen supera el limite de 2 MB.</span>';
+    e.target.value = '';
+    return;
+  }
+  statusEl.innerHTML = '<span class="text-primary">Subiendo portada...</span>';
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const res = await apiRequest('/books/upload-cover', {
+        method: 'POST',
+        body: JSON.stringify({ dataUrl: reader.result })
+      });
+      document.getElementById('pubPortadaUrl').value = res.data.url;
+      updatePubCoverPreview(res.data.url);
+      statusEl.innerHTML = '<span class="text-success"><i class="bi bi-check-circle"></i> Portada subida correctamente.</span>';
+    } catch (error) {
+      statusEl.innerHTML = `<span class="text-danger">${error.message}</span>`;
+    }
+  };
+  reader.readAsDataURL(file);
+});
+
+document.getElementById('pubTextFileInput').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    document.getElementById('pubContenidoDigital').value = String(reader.result || '');
+    showAlert('Texto cargado al area protegida. Se mostrara unicamente dentro del Visor Seguro.', 'info', document.getElementById('pubAlert'));
+  };
+  reader.readAsText(file, 'UTF-8');
+});
+
+document.getElementById('myPublicationForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const pubAlert = document.getElementById('pubAlert');
+  pubAlert.innerHTML = '';
+
+  const id = document.getElementById('pubBookId').value;
+  const payload = {
+    titulo: document.getElementById('pubTitulo').value,
+    categoria_id: document.getElementById('pubCategoria').value || null,
+    autor_id: document.getElementById('pubAutor').value || null,
+    formato_id: document.getElementById('pubFormato').value,
+    modalidad_oferta: document.getElementById('pubModalidad').value,
+    precio_venta: Number(document.getElementById('pubPrecioVenta').value) || 0,
+    precio_alquiler: Number(document.getElementById('pubPrecioAlquiler').value) || 0,
+    dias_alquiler: Number(document.getElementById('pubDiasAlquiler').value) || 15,
+    stock_fisico: Number(document.getElementById('pubStock').value) || 0,
+    portada_url: document.getElementById('pubPortadaUrl').value.trim() || null,
+    sinopsis: document.getElementById('pubSinopsis').value,
+    contenido_digital: document.getElementById('pubContenidoDigital').value
+  };
+
+  try {
+    if (id) {
+      await apiRequest(`/books/my-publications/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+      showAlert('Tu libro fue actualizado con proteccion en el catalogo.', 'success', pubAlert);
+    } else {
+      await apiRequest('/books/my-publications', { method: 'POST', body: JSON.stringify(payload) });
+      showAlert('Tu libro fue publicado con proteccion en el catalogo.', 'success', pubAlert);
+    }
+    resetPublicationForm();
+    await loadMyPublications();
+    await loadBooks();
+  } catch (error) {
+    showAlert(error.message, 'danger', pubAlert);
+  }
+});
+
 // --- Eventos de busqueda y filtros ---
 
 document.getElementById('searchForm').addEventListener('submit', (e) => {
@@ -1478,11 +1884,38 @@ document.getElementById('clearFiltersBtn').addEventListener('click', () => {
   loadBooks();
 });
 
+async function syncSessionPermissions() {
+  if (!getToken()) return;
+  try {
+    const res = await apiRequest('/auth/profile');
+    const p = res.data;
+    const stored = getStoredUser() || {};
+    saveSession(getToken(), {
+      ...stored,
+      id: p.id || stored.id,
+      nombre: p.nombre || stored.nombre,
+      apellido: p.apellido || stored.apellido,
+      email: p.email || stored.email,
+      rol: p.rol || stored.rol,
+      permisos: Array.isArray(p.permisos) ? p.permisos : (stored.permisos || [])
+    });
+    updateAuthUI();
+  } catch {
+    // Mantener sesion local si falla temporalmente
+  }
+}
+
 async function initStore() {
   updateAuthUI();
+  await syncSessionPermissions();
   await Promise.all([loadMetadata(), loadFavoritesIds(), loadCart()]);
   await loadBooks();
   handleReturnedPayment();
+
+  const sharedBookId = new URLSearchParams(window.location.search).get('bookId');
+  if (sharedBookId) {
+    openBookDetail(sharedBookId);
+  }
 }
 
 initStore();

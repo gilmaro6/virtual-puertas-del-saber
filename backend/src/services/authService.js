@@ -218,7 +218,12 @@ async function getProfile(usuarioId) {
     throw new AppError('Usuario no encontrado', 404);
   }
 
-  return rows[0];
+  const profile = rows[0];
+  const permisos = await getEffectivePermissions(profile.id, profile.rol);
+  return {
+    ...profile,
+    permisos
+  };
 }
 
 async function updateProfile(usuarioId, { nombre, apellido, telefono, passwordActual, passwordNueva }, ipOrigen) {

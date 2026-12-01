@@ -48,6 +48,11 @@
             <ul class="dropdown-menu dropdown-menu-end shadow-sm">
               <li><a class="dropdown-item" href="#" id="openProfileBtn"><i class="bi bi-person-lines-fill"></i> Mi Perfil</a></li>
               <li>
+                <a class="dropdown-item d-none" href="#" id="openMyPublicationsBtn">
+                  <i class="bi bi-cloud-upload text-primary"></i> Mis Publicaciones
+                </a>
+              </li>
+              <li>
                 <a class="dropdown-item d-flex justify-content-between align-items-center" href="#" id="openFavoritesBtn">
                   <span><i class="bi bi-heart text-danger"></i> Mis Favoritos</span>
                   <span class="badge bg-danger-subtle text-danger rounded-pill" id="favCountBadge">0</span>
@@ -72,6 +77,9 @@
             Libreria Virtual <span style="color: var(--pds-accent);">Danzara</span>
           </h1>
           <p class="mb-0 opacity-75">Explora nuestro catalogo para compra o alquiler de libros fisicos y digitales.</p>
+          <button type="button" class="btn btn-gold btn-sm mt-2 d-none" id="heroPublishBtn">
+            <i class="bi bi-cloud-upload"></i> Publicar / Ofrecer mi Libro
+          </button>
         </div>
         <div class="col-3 col-md-2 text-end">
           <img src="assets/images/logo-danzara.jpg" alt="Emblema cultural Danzara" class="hero-emblem">
@@ -780,6 +788,127 @@
     </div>
   </div>
 
+  <!-- Modal Mis Publicaciones (Clientes Autorizados) -->
+  <div class="modal fade" id="myPublicationsModal" tabindex="-1">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header" style="background-color: var(--pds-primary); color: #ffffff; border-bottom: 3px solid var(--pds-accent);">
+          <div>
+            <h5 class="modal-title fw-bold mb-0"><i class="bi bi-journal-richtext text-warning"></i> Mis Publicaciones y Libros Ofrecidos</h5>
+            <small class="text-white-50">Sube tus obras, compartelas gratis u ofrecelas en alquiler bajo proteccion anti-captura</small>
+          </div>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="alert alert-info py-2 small d-flex align-items-center gap-2 mb-3">
+            <i class="bi bi-shield-lock-fill fs-5 text-primary"></i>
+            <div>
+              <strong>Garantia de proteccion activa:</strong> tus libros nunca generan enlaces de descarga. Solo se leen dentro del <strong>Visor Seguro Danzara</strong> con bloqueo de copia/impresion, desenfoque ante captura de pantalla, marca de agua dinamica y bitacora de alertas.
+            </div>
+          </div>
+          <div id="pubAlert"></div>
+
+          <div class="row g-4">
+            <!-- Formulario de publicacion -->
+            <div class="col-lg-6">
+              <div class="card card-pds shadow-sm">
+                <div class="card-body">
+                  <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h6 class="fw-bold mb-0" id="pubFormTitle">Publicar Nuevo Libro</h6>
+                    <button type="button" class="btn btn-outline-secondary btn-sm d-none" id="pubCancelEditBtn">Nuevo libro</button>
+                  </div>
+                  <form id="myPublicationForm">
+                    <input type="hidden" id="pubBookId">
+                    <div class="row g-2">
+                      <div class="col-12">
+                        <label class="form-label small fw-semibold mb-1">Titulo del libro *</label>
+                        <input type="text" class="form-control form-control-sm" id="pubTitulo" required>
+                      </div>
+                      <div class="col-sm-6">
+                        <label class="form-label small fw-semibold mb-1">Categoria</label>
+                        <select class="form-select form-select-sm" id="pubCategoria"></select>
+                      </div>
+                      <div class="col-sm-6">
+                        <label class="form-label small fw-semibold mb-1">Autor</label>
+                        <select class="form-select form-select-sm" id="pubAutor"></select>
+                      </div>
+                      <div class="col-sm-6">
+                        <label class="form-label small fw-semibold mb-1">Formato *</label>
+                        <select class="form-select form-select-sm" id="pubFormato" required></select>
+                      </div>
+                      <div class="col-sm-6">
+                        <label class="form-label small fw-semibold mb-1">Modalidad de oferta *</label>
+                        <select class="form-select form-select-sm" id="pubModalidad" required>
+                          <option value="ALQUILER">Ofrecer en Alquiler</option>
+                          <option value="VENTA_ALQUILER">Venta y Alquiler</option>
+                          <option value="COMPARTIDO">Compartir Gratis (Solo lectura segura)</option>
+                          <option value="VENTA">Solo Venta</option>
+                        </select>
+                      </div>
+                      <div class="col-sm-4" id="pubVentaGroup">
+                        <label class="form-label small fw-semibold mb-1">Precio Venta (COP)</label>
+                        <input type="number" class="form-control form-control-sm" id="pubPrecioVenta" min="0" value="0">
+                      </div>
+                      <div class="col-sm-4" id="pubAlquilerGroup">
+                        <label class="form-label small fw-semibold mb-1">Precio Alquiler (COP)</label>
+                        <input type="number" class="form-control form-control-sm" id="pubPrecioAlquiler" min="0" value="10000">
+                      </div>
+                      <div class="col-sm-4" id="pubDiasGroup">
+                        <label class="form-label small fw-semibold mb-1">Dias alquiler</label>
+                        <input type="number" class="form-control form-control-sm" id="pubDiasAlquiler" min="1" value="15">
+                      </div>
+                      <div class="col-sm-4" id="pubStockGroup">
+                        <label class="form-label small fw-semibold mb-1">Ejemplares (Stock)</label>
+                        <input type="number" class="form-control form-control-sm" id="pubStock" min="0" value="5">
+                      </div>
+                      <div class="col-sm-8">
+                        <label class="form-label small fw-semibold mb-1">Portada (subir imagen o URL)</label>
+                        <input type="text" class="form-control form-control-sm mb-1" id="pubPortadaUrl" placeholder="https://... o sube un archivo">
+                        <input type="file" class="form-control form-control-sm" id="pubPortadaFile" accept="image/jpeg,image/png,image/webp">
+                        <div class="form-text small" id="pubCoverStatus">JPG, PNG o WEBP (max. 2 MB).</div>
+                      </div>
+                      <div class="col-12 d-none" id="pubCoverPreviewBox">
+                        <img id="pubCoverPreview" src="" alt="Vista previa portada" class="img-thumbnail" style="max-height: 85px;">
+                      </div>
+                      <div class="col-12">
+                        <label class="form-label small fw-semibold mb-1">Sinopsis</label>
+                        <textarea class="form-control form-control-sm" id="pubSinopsis" rows="2" placeholder="Describe de que trata tu libro..."></textarea>
+                      </div>
+                      <div class="col-12">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                          <label class="form-label small fw-semibold mb-0">Contenido Digital Protegido (para el Visor Seguro)</label>
+                          <label class="btn btn-outline-primary btn-sm py-0 px-2" style="cursor: pointer;">
+                            <i class="bi bi-file-earmark-text"></i> Cargar .txt/.md
+                            <input type="file" id="pubTextFileInput" accept=".txt,.md,text/plain" class="d-none">
+                          </label>
+                        </div>
+                        <textarea class="form-control form-control-sm" id="pubContenidoDigital" rows="5" placeholder="Escribe o pega aqui el contenido (puedes dividir con 'Capitulo 1...', 'Capitulo 2...'). Nunca sera descargable."></textarea>
+                      </div>
+                    </div>
+                    <button type="submit" class="btn btn-pds w-100 mt-3 fw-semibold" id="pubSubmitBtn">
+                      <i class="bi bi-cloud-upload"></i> Publicar Libro en Danzara
+                    </button>
+                  </form>
+                </div>
+              </div>
+            </div>
+
+            <!-- Lista de libros propios -->
+            <div class="col-lg-6">
+              <div class="d-flex justify-content-between align-items-center mb-2">
+                <h6 class="fw-bold mb-0">Tus Libros Publicados</h6>
+                <button type="button" class="btn btn-outline-secondary btn-sm" onclick="loadMyPublications()">
+                  <i class="bi bi-arrow-clockwise"></i> Actualizar
+                </button>
+              </div>
+              <div id="myPublicationsList" class="d-grid gap-2"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal Seguimiento de Pedido -->
   <div class="modal fade" id="clientOrderTimelineModal" tabindex="-1">
     <div class="modal-dialog modal-lg">
@@ -811,7 +940,7 @@
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-  <script src="js/api.js?v=14"></script>
-  <script src="js/app.js?v=14"></script>
+  <script src="js/api.js?v=15"></script>
+  <script src="js/app.js?v=15"></script>
 </body>
 </html>

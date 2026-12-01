@@ -575,6 +575,7 @@
                     <option value="DEVOLUCION_ALQUILER">DEVOLUCION_ALQUILER</option>
                     <option value="MOVIMIENTO_INVENTARIO_MANUAL">MOVIMIENTO_INVENTARIO_MANUAL</option>
                     <option value="CREAR_LIBRO">CREAR_LIBRO</option>
+                    <option value="PUBLICAR_LIBRO_USUARIO">PUBLICAR_LIBRO_USUARIO</option>
                     <option value="ACTUALIZAR_LIBRO">ACTUALIZAR_LIBRO</option>
                     <option value="CREAR_CUPON">CREAR_CUPON</option>
                     <option value="RESTABLECER_PASSWORD_TOKEN">RESTABLECER_PASSWORD_TOKEN</option>
@@ -648,6 +649,15 @@
               <div class="col-md-3">
                 <label class="form-label">Formato</label>
                 <select class="form-select" id="bookFormato" required></select>
+              </div>
+              <div class="col-md-3">
+                <label class="form-label">Modalidad</label>
+                <select class="form-select" id="bookModalidad">
+                  <option value="VENTA_ALQUILER">Venta y Alquiler</option>
+                  <option value="ALQUILER">Solo Alquiler</option>
+                  <option value="COMPARTIDO">Compartido Gratis</option>
+                  <option value="VENTA">Solo Venta</option>
+                </select>
               </div>
               <div class="col-md-3">
                 <label class="form-label">Precio Venta</label>
@@ -906,7 +916,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
-  <script src="js/api.js?v=11"></script>
-  <script src="js/admin.js?v=11"></script>
+  <script src="js/api.js?v=15"></script>
+  <script src="js/admin.js?v=15"></script>
 </body>
 </html>

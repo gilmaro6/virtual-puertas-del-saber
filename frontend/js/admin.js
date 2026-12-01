@@ -481,7 +481,10 @@ async function loadAdminBooks(q = '') {
           : '<span class="badge bg-light text-secondary border">Sin img</span>'
         }
       </td>
-      <td class="fw-semibold">${b.titulo}</td>
+      <td class="fw-semibold">
+        ${b.titulo}
+        ${b.publicado_por ? `<br><span class="badge bg-info-subtle text-dark border">Usuario: ${b.publicador_nombre}</span>` : ''}
+      </td>
       <td>${b.autor_nombre || '-'}</td>
       <td><span class="badge bg-dark">${b.formato_nombre || b.formato}</span></td>
       <td>${formatCurrency(b.precio_venta)}</td>
@@ -558,6 +561,7 @@ function prepareNewBook() {
   document.getElementById('bookModalTitle').textContent = 'Registrar Libro';
   document.getElementById('bookForm').reset();
   document.getElementById('bookId').value = '';
+  document.getElementById('bookModalidad').value = 'VENTA_ALQUILER';
   document.getElementById('bookDiasAlquiler').value = 15;
   document.getElementById('bookPortadaFile').value = '';
   document.getElementById('coverUploadStatus').textContent = 'Formatos permitidos: JPG, PNG o WEBP (max. 2 MB).';
@@ -575,6 +579,7 @@ async function editBook(id) {
   document.getElementById('bookAutor').value = b.autor_id || '';
   document.getElementById('bookEditorial').value = b.editorial_id || '';
   document.getElementById('bookFormato').value = b.formato_id || '';
+  document.getElementById('bookModalidad').value = b.modalidad_oferta || 'VENTA_ALQUILER';
   document.getElementById('bookPrecioVenta').value = b.precio_venta;
   document.getElementById('bookPrecioAlquiler').value = b.precio_alquiler;
   document.getElementById('bookStock').value = b.stock_fisico;
@@ -614,6 +619,7 @@ document.getElementById('bookForm').addEventListener('submit', async (e) => {
     autor_id: document.getElementById('bookAutor').value || null,
     editorial_id: document.getElementById('bookEditorial').value || null,
     formato_id: document.getElementById('bookFormato').value,
+    modalidad_oferta: document.getElementById('bookModalidad').value || 'VENTA_ALQUILER',
     precio_venta: Number(document.getElementById('bookPrecioVenta').value),
     precio_alquiler: Number(document.getElementById('bookPrecioAlquiler').value),
     stock_fisico: Number(document.getElementById('bookStock').value),
