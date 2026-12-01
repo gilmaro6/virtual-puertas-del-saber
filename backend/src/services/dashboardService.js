@@ -18,8 +18,20 @@ async function getDashboardSummary() {
 
   const [[catalogStats]] = await pool.query(
     `SELECT COUNT(*) AS total_libros,
+            SUM(CASE WHEN estado_aprobacion = 'PENDIENTE_REVISION' THEN 1 ELSE 0 END) AS libros_pendientes,
             (SELECT COUNT(*) FROM usuarios WHERE estado = 'ACTIVO') AS total_usuarios
      FROM libros WHERE estado != 'DESCONTINUADO'`
+  );
+
+  const [pendingApprovalBooks] = await pool.query(
+    `SELECT l.id, l.titulo, l.documento_ingreso, l.creado_en,
+            pr.nombre_razon_social AS proveedor_nombre,
+            CONCAT(ing.nombre, ' ', ing.apellido) AS ingresado_por_nombre
+     FROM libros l
+     LEFT JOIN proveedores pr ON l.proveedor_id = pr.id
+     LEFT JOIN usuarios ing ON l.ingresado_por = ing.id
+     WHERE l.estado != 'DESCONTINUADO' AND l.estado_aprobacion = 'PENDIENTE_REVISION'
+     ORDER BY l.creado_en DESC`
   );
 
   const [lowStockAlerts] = await pool.query(
@@ -68,11 +80,13 @@ async function getDashboardSummary() {
       alquileres_vencidos: Number(rentalStats.alquileres_vencidos) || 0,
       total_multas: Number(rentalStats.total_multas) || 0,
       total_libros: Number(catalogStats.total_libros) || 0,
+      libros_pendientes: Number(catalogStats.libros_pendientes) || 0,
       total_usuarios: Number(catalogStats.total_usuarios) || 0
     },
     alertas: {
       stock_bajo: lowStockAlerts,
-      alquileres_vencidos: expiredRentals
+      alquileres_vencidos: expiredRentals,
+      libros_pendientes: pendingApprovalBooks
     },
     graficas: {
       ventas_mes: salesByMonth,
@@ -106,16 +120,21 @@ async function exportCsvReport(type) {
       new Date(r.creado_en).toISOString(), r.estado, r.metodo_pago || '-', r.total
     ]);
   } else if (type === 'inventory') {
-    headers = ['Fecha', 'Libro', 'Tipo Movimiento', 'Cantidad', 'Stock Anterior', 'Stock Nuevo', 'Motivo'];
+    headers = ['Fecha', 'Libro', 'Tipo Movimiento', 'Cantidad', 'Stock Anterior', 'Stock Nuevo', 'Proveedor', 'Documento', 'Responsable', 'Motivo'];
     const [data] = await pool.query(
-      `SELECT m.creado_en, l.titulo, m.tipo_movimiento, m.cantidad, m.stock_anterior, m.stock_nuevo, m.motivo
+      `SELECT m.creado_en, l.titulo, m.tipo_movimiento, m.cantidad, m.stock_anterior, m.stock_nuevo,
+              pr.nombre_razon_social AS proveedor_nombre, m.documento_referencia,
+              CONCAT(u.nombre, ' ', u.apellido) AS usuario_nombre, m.motivo
        FROM movimientos_inventario m
        INNER JOIN libros l ON m.libro_id = l.id
+       LEFT JOIN proveedores pr ON m.proveedor_id = pr.id
+       LEFT JOIN usuarios u ON m.usuario_id = u.id
        ORDER BY m.creado_en DESC`
     );
     rows = data.map((r) => [
       new Date(r.creado_en).toISOString(), r.titulo, r.tipo_movimiento,
-      r.cantidad, r.stock_anterior, r.stock_nuevo, r.motivo || ''
+      r.cantidad, r.stock_anterior, r.stock_nuevo,
+      r.proveedor_nombre || '-', r.documento_referencia || '-', r.usuario_nombre || 'Sistema', r.motivo || ''
     ]);
   } else if (type === 'rentals') {
     headers = ['Orden', 'Libro', 'Formato', 'Cliente', 'Correo', 'Inicio', 'Vencimiento', 'Devolucion Real', 'Estado', 'Multa COP', 'Observaciones'];

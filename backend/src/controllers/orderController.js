@@ -29,7 +29,7 @@ async function getMyRentals(req, res, next) {
 
 async function getOrderById(req, res, next) {
   try {
-    const order = await orderService.getOrderById(req.params.id, req.user.id, req.user.rol);
+    const order = await orderService.getOrderById(req.params.id, req.user);
     res.status(200).json({ status: 'ok', data: order });
   } catch (error) {
     next(error);
@@ -101,7 +101,7 @@ async function getAuditHistory(req, res, next) {
 
 async function getOrderInvoice(req, res, next) {
   try {
-    const invoice = await orderService.getOrderInvoice(req.params.id, req.user.id, req.user.rol);
+    const invoice = await orderService.getOrderInvoice(req.params.id, req.user);
     res.status(200).json({ status: 'ok', data: invoice });
   } catch (error) {
     next(error);

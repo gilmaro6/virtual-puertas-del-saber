@@ -88,7 +88,7 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
 
     const [cartRows] = await connection.query(
       `SELECT ci.libro_id, ci.tipo_operacion, ci.cantidad,
-              l.titulo, f.codigo AS formato, f.requiere_stock, l.precio_venta, l.precio_alquiler, l.stock_fisico, l.dias_alquiler, l.estado, l.modalidad_oferta
+              l.titulo, f.codigo AS formato, f.requiere_stock, l.precio_venta, l.precio_alquiler, l.stock_fisico, l.dias_alquiler, l.estado, l.modalidad_oferta, l.estado_aprobacion, l.proveedor_id
        FROM carrito_items ci
        INNER JOIN libros l ON ci.libro_id = l.id
        INNER JOIN formatos f ON l.formato_id = f.id
@@ -105,6 +105,9 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
     const preparedItems = [];
 
     for (const item of cartRows) {
+      if (item.estado_aprobacion && item.estado_aprobacion !== 'APROBADO') {
+        throw new AppError(`El libro "${item.titulo}" aun no esta aprobado en catalogo`, 400);
+      }
       if (item.estado === 'DESCONTINUADO') {
         throw new AppError(`El libro "${item.titulo}" ya no esta disponible`, 400);
       }
@@ -182,16 +185,18 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
         );
 
         await connection.query(
-          `INSERT INTO movimientos_inventario (id, libro_id, usuario_id, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO movimientos_inventario (id, libro_id, proveedor_id, usuario_id, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, documento_referencia, motivo)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             uuidv4(),
             item.libro_id,
+            item.proveedor_id || null,
             usuarioId,
             item.tipo_operacion === 'ALQUILER' ? 'SALIDA_ALQUILER' : 'SALIDA_VENTA',
             item.cantidad,
             item.stock_fisico,
             nuevoStock,
+            numeroOrden,
             `Pedido ${numeroOrden}`
           ]
         );
@@ -260,7 +265,7 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
     ipOrigen
   });
 
-  return getOrderById(orderId, usuarioId, 'CLIENTE');
+  return getOrderById(orderId, { id: usuarioId, permisos: [] });
 }
 
 async function getMyOrders(usuarioId) {
@@ -290,7 +295,10 @@ async function getMyRentals(usuarioId) {
   return rows;
 }
 
-async function getOrderById(orderId, usuarioId, rol) {
+async function getOrderById(orderId, userOrId) {
+  const userId = typeof userOrId === 'object' ? userOrId.id : userOrId;
+  const userPerms = typeof userOrId === 'object' ? (userOrId.permisos || []) : [];
+
   const [orders] = await pool.query(
     `SELECT p.*, u.nombre AS cliente_nombre, u.apellido AS cliente_apellido, u.email AS cliente_email
      FROM pedidos p
@@ -304,7 +312,7 @@ async function getOrderById(orderId, usuarioId, rol) {
   }
 
   const order = orders[0];
-  if (rol !== 'ADMIN' && order.usuario_id !== usuarioId) {
+  if (!userPerms.includes('PEDIDOS_VER_TODOS') && order.usuario_id !== userId) {
     throw new AppError('No tienes permisos para ver este pedido', 403);
   }
 
@@ -375,7 +383,7 @@ async function updateOrderStatus(orderId, { estado, comentario = null }, adminId
   const estadoAnterior = orderRow.estado;
 
   if (estadoAnterior === estado) {
-    return getOrderById(orderId, adminId, 'ADMIN');
+    return getOrderById(orderId, { id: adminId, permisos: ['PEDIDOS_VER_TODOS'] });
   }
 
   if (estadoAnterior === 'CANCELADO') {
@@ -476,7 +484,7 @@ async function updateOrderStatus(orderId, { estado, comentario = null }, adminId
     ipOrigen
   });
 
-  return getOrderById(orderId, adminId, 'ADMIN');
+  return getOrderById(orderId, { id: adminId, permisos: ['PEDIDOS_VER_TODOS'] });
 }
 
 async function listAllRentals({ estado }) {
@@ -590,7 +598,11 @@ async function returnRental(rentalId, { observaciones = null, multa = undefined 
   return updated[0];
 }
 
-async function adjustInventory({ libro_id, tipo = 'ENTRADA', cantidad, motivo }, adminId, ipOrigen) {
+async function adjustInventory(
+  { libro_id, tipo = 'ENTRADA', cantidad, motivo, proveedor_id = null, documento_referencia = null },
+  adminId,
+  ipOrigen
+) {
   const qty = Math.floor(Number(cantidad));
   if (!libro_id) {
     throw new AppError('Debes seleccionar un libro', 400);
@@ -614,7 +626,7 @@ async function adjustInventory({ libro_id, tipo = 'ENTRADA', cantidad, motivo },
     await connection.beginTransaction();
 
     const [rows] = await connection.query(
-      `SELECT l.id, l.titulo, l.stock_fisico, l.estado, f.requiere_stock
+      `SELECT l.id, l.titulo, l.stock_fisico, l.estado, l.proveedor_id, f.requiere_stock
        FROM libros l
        INNER JOIN formatos f ON l.formato_id = f.id
        WHERE l.id = ?
@@ -629,6 +641,14 @@ async function adjustInventory({ libro_id, tipo = 'ENTRADA', cantidad, motivo },
     const book = rows[0];
     if (!book.requiere_stock) {
       throw new AppError('Este libro es exclusivamente digital y no maneja inventario fisico', 400);
+    }
+
+    let resolvedSupplierId = proveedor_id || book.proveedor_id || null;
+    if (resolvedSupplierId) {
+      const [supRows] = await connection.query('SELECT id FROM proveedores WHERE id = ?', [resolvedSupplierId]);
+      if (supRows.length === 0) {
+        throw new AppError('El proveedor seleccionado no existe', 404);
+      }
     }
 
     const stockAnterior = Number(book.stock_fisico) || 0;
@@ -661,9 +681,20 @@ async function adjustInventory({ libro_id, tipo = 'ENTRADA', cantidad, motivo },
       : String(motivo).trim();
 
     await connection.query(
-      `INSERT INTO movimientos_inventario (id, libro_id, usuario_id, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [uuidv4(), libro_id, adminId, dbMovementType, qty, stockAnterior, stockNuevo, movementReason]
+      `INSERT INTO movimientos_inventario (id, libro_id, proveedor_id, usuario_id, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, documento_referencia, motivo)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        uuidv4(),
+        libro_id,
+        resolvedSupplierId,
+        adminId,
+        dbMovementType,
+        qty,
+        stockAnterior,
+        stockNuevo,
+        documento_referencia ? String(documento_referencia).trim() : null,
+        movementReason
+      ]
     );
 
     await connection.commit();
@@ -697,10 +728,13 @@ async function adjustInventory({ libro_id, tipo = 'ENTRADA', cantidad, motivo },
 async function getInventoryHistory(limit = 50) {
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
   const [rows] = await pool.query(
-    `SELECT m.*, l.titulo AS libro_titulo, u.nombre AS usuario_nombre, u.apellido AS usuario_apellido
+    `SELECT m.*, l.titulo AS libro_titulo,
+            u.nombre AS usuario_nombre, u.apellido AS usuario_apellido,
+            pr.nombre_razon_social AS proveedor_nombre
      FROM movimientos_inventario m
      INNER JOIN libros l ON m.libro_id = l.id
      LEFT JOIN usuarios u ON m.usuario_id = u.id
+     LEFT JOIN proveedores pr ON m.proveedor_id = pr.id
      ORDER BY m.creado_en DESC
      LIMIT ?`,
     [safeLimit]
@@ -747,7 +781,10 @@ async function getAuditHistory(queryParams = {}) {
   return rows;
 }
 
-async function getOrderInvoice(orderId, usuarioId, rol) {
+async function getOrderInvoice(orderId, userOrId) {
+  const userId = typeof userOrId === 'object' ? userOrId.id : userOrId;
+  const userPerms = typeof userOrId === 'object' ? (userOrId.permisos || []) : [];
+
   const [orders] = await pool.query(
     `SELECT p.*, u.nombre AS cliente_nombre, u.apellido AS cliente_apellido,
             u.email AS cliente_email, u.telefono AS cliente_telefono,
@@ -763,7 +800,7 @@ async function getOrderInvoice(orderId, usuarioId, rol) {
   }
 
   const order = orders[0];
-  if (rol !== 'ADMIN' && order.usuario_id !== usuarioId) {
+  if (!userPerms.includes('PEDIDOS_VER_TODOS') && order.usuario_id !== userId) {
     throw new AppError('No tienes permisos para consultar esta factura', 403);
   }
 
@@ -871,7 +908,7 @@ async function getMyLibrary(usuarioId) {
 async function getBookForReader(bookId, user, ipOrigen) {
   const [books] = await pool.query(
     `SELECT l.id, l.titulo, l.isbn, l.contenido_digital, l.portada_url,
-            l.publicado_por, l.modalidad_oferta,
+            l.publicado_por, l.modalidad_oferta, l.estado_aprobacion,
             a.nombre AS autor_nombre, e.nombre AS editorial_nombre,
             CASE WHEN l.publicado_por IS NULL THEN 'Libreria Danzara' ELSE CONCAT(pub.nombre, ' ', pub.apellido) END AS publicador_nombre
      FROM libros l
@@ -891,15 +928,22 @@ async function getBookForReader(bookId, user, ipOrigen) {
     throw new AppError('Este libro aun no tiene contenido digital parametrizado para lectura en pantalla', 404);
   }
 
-  const isStaff = (user.permisos || []).includes('CATALOGO_EDITAR');
+  const userPerms = user.permisos || [];
+  const canModerate = userPerms.some((p) => ['CATALOGO_EDITAR', 'CATALOGO_APROBAR'].includes(p));
   let accessType = null;
   let expiresAt = null;
 
   if (book.publicado_por && book.publicado_por === user.id) {
     accessType = 'PROPIETARIO';
-  } else if (isStaff) {
+  } else if (canModerate) {
     accessType = 'ADMINISTRACION';
   } else if (book.modalidad_oferta === 'COMPARTIDO') {
+    if (book.estado_aprobacion !== 'APROBADO') {
+      throw new AppError('Esta obra aun se encuentra en revision editorial', 403);
+    }
+    if (!userPerms.includes('LEER_LIBROS_DIGITALES')) {
+      throw new AppError('Tu rol actual no tiene habilitado el lector digital de cliente', 403);
+    }
     accessType = 'COMPARTIDO';
   } else {
     const [purchases] = await pool.query(

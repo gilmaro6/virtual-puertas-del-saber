@@ -8,7 +8,24 @@ const router = express.Router();
 // Rutas publicas del catalogo
 router.get('/', bookController.listBooks);
 router.get('/meta', bookController.getCatalogMetadata);
-router.get('/favorites/my', verifyToken, bookController.getMyFavorites);
+router.get('/favorites/my', verifyToken, requirePermission('COMPRAR_LIBROS', 'ALQUILAR_LIBROS', 'LEER_LIBROS_DIGITALES'), bookController.getMyFavorites);
+
+// Rutas administrativas de catalogo, proveedores y aprobacion editorial (antes de /:id)
+router.get(
+  '/admin/list',
+  verifyToken,
+  requirePermission('CATALOGO_CREAR', 'CATALOGO_EDITAR', 'CATALOGO_ELIMINAR', 'CATALOGO_APROBAR', 'INVENTARIO_VER'),
+  bookController.listAdminBooks
+);
+router.get(
+  '/suppliers',
+  verifyToken,
+  requirePermission('PROVEEDORES_GESTIONAR', 'CATALOGO_CREAR', 'CATALOGO_EDITAR', 'INVENTARIO_VER'),
+  bookController.listSuppliers
+);
+router.post('/suppliers', verifyToken, requirePermission('PROVEEDORES_GESTIONAR'), bookController.createSupplier);
+router.put('/suppliers/:id', verifyToken, requirePermission('PROVEEDORES_GESTIONAR'), bookController.updateSupplier);
+router.delete('/suppliers/:id', verifyToken, requirePermission('PROVEEDORES_GESTIONAR'), bookController.deleteSupplier);
 
 // Publicaciones propias de usuarios con permiso asignado
 router.get('/my-publications', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS'), bookController.listMyPublications);
@@ -19,11 +36,12 @@ router.delete('/my-publications/:id', verifyToken, requirePermission('PUBLICAR_L
 
 router.get('/:id', bookController.getBookById);
 
-// Contenido editable para administrador/bibliotecario
-router.get('/:id/editor', verifyToken, requirePermission('CATALOGO_EDITAR'), bookController.getBookForEditor);
+// Contenido editable para administrador/bibliotecario o revisor editorial
+router.get('/:id/editor', verifyToken, requirePermission('CATALOGO_EDITAR', 'CATALOGO_APROBAR'), bookController.getBookForEditor);
+router.patch('/:id/approval', verifyToken, requirePermission('CATALOGO_APROBAR'), bookController.reviewBookApproval);
 
-// Favoritos y resenas (usuarios autenticados)
-router.post('/:id/favorite', verifyToken, bookController.toggleFavorite);
+// Favoritos y resenas (usuarios clientes autorizados)
+router.post('/:id/favorite', verifyToken, requirePermission('COMPRAR_LIBROS', 'ALQUILAR_LIBROS', 'LEER_LIBROS_DIGITALES'), bookController.toggleFavorite);
 router.post('/:id/reviews', verifyToken, requirePermission('ESCRIBIR_RESENAS'), bookController.addOrUpdateReview);
 
 // Parametrizacion del catalogo

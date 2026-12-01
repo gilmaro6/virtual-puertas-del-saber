@@ -12,8 +12,8 @@ router.post('/', requirePermission('COMPRAR_LIBROS', 'ALQUILAR_LIBROS'), validat
 router.get('/my', orderController.getMyOrders);
 router.get('/rentals/my', orderController.getMyRentals);
 router.get('/library/my', requirePermission('LEER_LIBROS_DIGITALES'), orderController.getMyLibrary);
-router.get('/reader/:bookId', requirePermission('LEER_LIBROS_DIGITALES', 'CATALOGO_EDITAR'), orderController.getBookForReader);
-router.put('/reader/:bookId/progress', requirePermission('LEER_LIBROS_DIGITALES', 'CATALOGO_EDITAR'), orderController.saveReadingProgress);
+router.get('/reader/:bookId', requirePermission('LEER_LIBROS_DIGITALES', 'CATALOGO_EDITAR', 'CATALOGO_APROBAR', 'PUBLICAR_LIBROS_PROPIOS'), orderController.getBookForReader);
+router.put('/reader/:bookId/progress', requirePermission('LEER_LIBROS_DIGITALES', 'CATALOGO_EDITAR', 'CATALOGO_APROBAR', 'PUBLICAR_LIBROS_PROPIOS'), orderController.saveReadingProgress);
 router.post('/reader/:bookId/security-event', orderController.logReaderSecurityEvent);
 
 // Rutas de administracion e historial por permisos

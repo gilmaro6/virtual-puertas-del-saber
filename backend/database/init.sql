@@ -158,6 +158,33 @@ CREATE TABLE IF NOT EXISTS formatos (
   UNIQUE KEY uk_formatos_nombre (nombre)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS proveedores (
+  id INT NOT NULL AUTO_INCREMENT,
+  nombre_razon_social VARCHAR(150) NOT NULL,
+  nit_documento VARCHAR(40) NOT NULL,
+  tipo_proveedor ENUM('EDITORIAL', 'DISTRIBUIDORA', 'USUARIO_PROVEEDOR') NOT NULL DEFAULT 'DISTRIBUIDORA',
+  usuario_id CHAR(36) NULL,
+  contacto_nombre VARCHAR(120) NULL,
+  telefono VARCHAR(30) NULL,
+  email VARCHAR(150) NULL,
+  direccion VARCHAR(200) NULL,
+  activo TINYINT(1) NOT NULL DEFAULT 1,
+  creado_por CHAR(36) NULL,
+  creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_proveedores_nit (nit_documento),
+  UNIQUE KEY uk_proveedores_usuario (usuario_id),
+  KEY idx_proveedores_tipo (tipo_proveedor),
+  CONSTRAINT fk_proveedores_usuario
+    FOREIGN KEY (usuario_id) REFERENCES usuarios (id)
+    ON DELETE SET NULL
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_proveedores_creador
+    FOREIGN KEY (creado_por) REFERENCES usuarios (id)
+    ON DELETE SET NULL
+    ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS libros (
   id CHAR(36) NOT NULL,
   titulo VARCHAR(200) NOT NULL,
@@ -178,7 +205,14 @@ CREATE TABLE IF NOT EXISTS libros (
   categoria_id INT NULL,
   autor_id INT NULL,
   editorial_id INT NULL,
+  proveedor_id INT NULL,
   publicado_por CHAR(36) NULL,
+  ingresado_por CHAR(36) NULL,
+  aprobado_por CHAR(36) NULL,
+  fecha_aprobacion TIMESTAMP NULL DEFAULT NULL,
+  estado_aprobacion ENUM('PENDIENTE_REVISION', 'APROBADO', 'RECHAZADO') NOT NULL DEFAULT 'APROBADO',
+  observacion_revision VARCHAR(255) NULL,
+  documento_ingreso VARCHAR(60) NULL,
   modalidad_oferta ENUM('VENTA', 'ALQUILER', 'VENTA_ALQUILER', 'COMPARTIDO') NOT NULL DEFAULT 'VENTA_ALQUILER',
   estado ENUM('DISPONIBLE', 'AGOTADO', 'DESCONTINUADO') NOT NULL DEFAULT 'DISPONIBLE',
   creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -190,7 +224,10 @@ CREATE TABLE IF NOT EXISTS libros (
   KEY idx_libros_categoria (categoria_id),
   KEY idx_libros_autor (autor_id),
   KEY idx_libros_editorial (editorial_id),
+  KEY idx_libros_proveedor (proveedor_id),
   KEY idx_libros_publicador (publicado_por),
+  KEY idx_libros_ingresador (ingresado_por),
+  KEY idx_libros_aprobacion (estado_aprobacion),
   KEY idx_libros_estado (estado),
   CONSTRAINT fk_libros_formato
     FOREIGN KEY (formato_id) REFERENCES formatos (id)
@@ -208,8 +245,20 @@ CREATE TABLE IF NOT EXISTS libros (
     FOREIGN KEY (editorial_id) REFERENCES editoriales (id)
     ON DELETE RESTRICT
     ON UPDATE CASCADE,
+  CONSTRAINT fk_libros_proveedor
+    FOREIGN KEY (proveedor_id) REFERENCES proveedores (id)
+    ON DELETE RESTRICT
+    ON UPDATE CASCADE,
   CONSTRAINT fk_libros_publicador
     FOREIGN KEY (publicado_por) REFERENCES usuarios (id)
+    ON DELETE SET NULL
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_libros_ingresador
+    FOREIGN KEY (ingresado_por) REFERENCES usuarios (id)
+    ON DELETE SET NULL
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_libros_aprobador
+    FOREIGN KEY (aprobado_por) REFERENCES usuarios (id)
     ON DELETE SET NULL
     ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -455,6 +504,8 @@ CREATE TABLE IF NOT EXISTS movimientos_inventario (
   id CHAR(36) NOT NULL,
   libro_id CHAR(36) NOT NULL,
   usuario_id CHAR(36) NULL,
+  proveedor_id INT NULL,
+  documento_referencia VARCHAR(60) NULL,
   tipo_movimiento ENUM('ENTRADA', 'SALIDA_VENTA', 'SALIDA_ALQUILER', 'DEVOLUCION', 'AJUSTE') NOT NULL,
   cantidad INT NOT NULL,
   stock_anterior INT NOT NULL,
@@ -463,6 +514,7 @@ CREATE TABLE IF NOT EXISTS movimientos_inventario (
   creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_movimientos_libro (libro_id),
+  KEY idx_movimientos_proveedor (proveedor_id),
   KEY idx_movimientos_fecha (creado_en),
   CONSTRAINT fk_movimientos_libro
     FOREIGN KEY (libro_id) REFERENCES libros (id)
@@ -470,6 +522,10 @@ CREATE TABLE IF NOT EXISTS movimientos_inventario (
     ON UPDATE CASCADE,
   CONSTRAINT fk_movimientos_usuario
     FOREIGN KEY (usuario_id) REFERENCES usuarios (id)
+    ON DELETE SET NULL
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_movimientos_proveedor
+    FOREIGN KEY (proveedor_id) REFERENCES proveedores (id)
     ON DELETE SET NULL
     ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -519,6 +575,17 @@ SELECT
   (l.contenido_digital IS NOT NULL AND CHAR_LENGTH(l.contenido_digital) > 0) AS tiene_contenido_digital,
   l.publicado_por,
   CASE WHEN l.publicado_por IS NULL THEN 'Libreria Danzara' ELSE CONCAT(u.nombre, ' ', u.apellido) END AS publicador_nombre,
+  l.proveedor_id,
+  pr.nombre_razon_social AS proveedor_nombre,
+  pr.tipo_proveedor,
+  l.ingresado_por,
+  CONCAT(ing.nombre, ' ', ing.apellido) AS ingresado_por_nombre,
+  l.aprobado_por,
+  CONCAT(apr.nombre, ' ', apr.apellido) AS aprobado_por_nombre,
+  l.fecha_aprobacion,
+  l.estado_aprobacion,
+  l.observacion_revision,
+  l.documento_ingreso,
   l.modalidad_oferta,
   l.estado,
   c.id AS categoria_id,
@@ -537,13 +604,21 @@ INNER JOIN formatos f ON l.formato_id = f.id
 LEFT JOIN categorias c ON l.categoria_id = c.id
 LEFT JOIN autores a ON l.autor_id = a.id
 LEFT JOIN editoriales e ON l.editorial_id = e.id
+LEFT JOIN proveedores pr ON l.proveedor_id = pr.id
 LEFT JOIN usuarios u ON l.publicado_por = u.id
+LEFT JOIN usuarios ing ON l.ingresado_por = ing.id
+LEFT JOIN usuarios apr ON l.aprobado_por = apr.id
 LEFT JOIN resenas r ON l.id = r.libro_id
 GROUP BY
   l.id, l.titulo, l.isbn, l.sinopsis, l.anio_publicacion,
   l.idioma, l.paginas, f.id, f.codigo, f.nombre, f.requiere_stock,
   l.precio_venta, l.precio_alquiler, l.stock_fisico, l.stock_minimo,
-  l.portada_url, l.dias_alquiler, l.publicado_por, u.nombre, u.apellido, l.modalidad_oferta, l.estado,
+  l.portada_url, l.dias_alquiler, l.publicado_por, u.nombre, u.apellido,
+  l.proveedor_id, pr.nombre_razon_social, pr.tipo_proveedor,
+  l.ingresado_por, ing.nombre, ing.apellido,
+  l.aprobado_por, apr.nombre, apr.apellido,
+  l.fecha_aprobacion, l.estado_aprobacion, l.observacion_revision, l.documento_ingreso,
+  l.modalidad_oferta, l.estado,
   c.id, c.nombre, c.slug,
   a.id, a.nombre,
   e.id, e.nombre,
@@ -554,11 +629,12 @@ GROUP BY
 -- ==========================================================
 
 INSERT IGNORE INTO roles (id, nombre, descripcion, es_sistema) VALUES
-  (1, 'ADMIN', 'Administrador total del sistema con acceso a todos los modulos', 1),
-  (2, 'BIBLIOTECARIO', 'Gestion de catalogo, contenido digital, inventario y devoluciones', 1),
+  (1, 'ADMIN', 'Administrador del sistema encargado de configuracion, usuarios, roles, auditoria y aprobaciones (sin funciones de compra)', 1),
+  (2, 'BIBLIOTECARIO', 'Gestion de catalogo, proveedores, inventario, aprobaciones editoriales y devoluciones', 1),
   (3, 'SOPORTE_CLIENTE', 'Atencion al cliente, gestion de usuarios y seguimiento de pedidos', 1),
   (4, 'CLIENTE_VIP', 'Cliente con acceso completo de lectura, compra, alquiler y resenas', 0),
-  (5, 'CLIENTE', 'Cliente estandar para compra, alquiler y lectura de libros digitales', 1);
+  (5, 'CLIENTE', 'Cliente estandar para compra, alquiler y lectura de libros digitales', 1),
+  (6, 'PROVEEDOR', 'Proveedor o autor autorizado para cargar y ofrecer libros con trazabilidad y revision editorial', 1);
 
 INSERT IGNORE INTO permisos (id, codigo, modulo, nombre, descripcion) VALUES
   (1, 'PANEL_ADMIN_ACCESO', 'Administracion', 'Acceso al panel administrativo', 'Permite ingresar al panel de administracion'),
@@ -579,19 +655,22 @@ INSERT IGNORE INTO permisos (id, codigo, modulo, nombre, descripcion) VALUES
   (16, 'ALQUILAR_LIBROS', 'Cliente', 'Alquilar libros', 'Solicitar alquiler temporal de libros'),
   (17, 'LEER_LIBROS_DIGITALES', 'Cliente', 'Leer libros digitales', 'Visualizar contenido en pantalla de libros comprados o alquilados'),
   (18, 'ESCRIBIR_RESENAS', 'Cliente', 'Publicar resenas', 'Calificar y comentar libros del catalogo'),
-  (19, 'PUBLICAR_LIBROS_PROPIOS', 'Publicaciones', 'Publicar y ofrecer libros propios', 'Permite al usuario autorizado subir libros, compartirlos o ofrecerlos en alquiler con proteccion anti-captura');
+  (19, 'PUBLICAR_LIBROS_PROPIOS', 'Publicaciones', 'Publicar y ofrecer libros propios', 'Permite al usuario proveedor o autorizado subir libros, compartirlos o ofrecerlos en alquiler'),
+  (20, 'PROVEEDORES_GESTIONAR', 'Catalogo', 'Gestionar proveedores', 'Crear, editar y vincular proveedores de libros'),
+  (21, 'CATALOGO_APROBAR', 'Catalogo', 'Aprobar libros de proveedores', 'Revisar, aprobar o rechazar libros ingresados por proveedores');
 
--- Todos los permisos para ADMIN
+-- Permisos administrativos para ADMIN (sin permisos transaccionales de cliente ni de publicacion personal)
 INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
-SELECT 1, id FROM permisos;
+SELECT 1, id FROM permisos
+WHERE modulo NOT IN ('Cliente', 'Publicaciones');
 
 -- Permisos para BIBLIOTECARIO
 INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
 SELECT 2, id FROM permisos
 WHERE codigo IN (
   'PANEL_ADMIN_ACCESO', 'DASHBOARD_VER', 'CATALOGO_CREAR', 'CATALOGO_EDITAR',
-  'PARAMETRIZACION_GESTIONAR', 'PEDIDOS_VER_TODOS', 'PEDIDOS_CAMBIAR_ESTADO',
-  'INVENTARIO_VER', 'LEER_LIBROS_DIGITALES'
+  'PARAMETRIZACION_GESTIONAR', 'PROVEEDORES_GESTIONAR', 'CATALOGO_APROBAR',
+  'PEDIDOS_VER_TODOS', 'PEDIDOS_CAMBIAR_ESTADO', 'INVENTARIO_VER'
 );
 
 -- Permisos para SOPORTE_CLIENTE
@@ -610,6 +689,11 @@ WHERE modulo = 'Cliente';
 INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
 SELECT 5, id FROM permisos
 WHERE modulo = 'Cliente';
+
+-- Permisos para PROVEEDOR
+INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
+SELECT 6, id FROM permisos
+WHERE codigo IN ('PUBLICAR_LIBROS_PROPIOS');
 
 INSERT IGNORE INTO categorias (id, nombre, slug, descripcion) VALUES
   (1, 'Literatura', 'literatura', 'Novelas, cuentos y obras clasicas de la literatura universal'),
@@ -642,10 +726,14 @@ INSERT IGNORE INTO formatos (id, codigo, nombre, descripcion, requiere_stock) VA
   (2, 'DIGITAL', 'Digital', 'Libro electronico de entrega inmediata sin stock fisico', 0),
   (3, 'AMBOS', 'Fisico y Digital', 'Disponible tanto en version impresa como digital', 1);
 
+INSERT IGNORE INTO proveedores (id, nombre_razon_social, nit_documento, tipo_proveedor, contacto_nombre, telefono, email, activo) VALUES
+  (1, 'Editorial y Distribuidora Danzara', '901.450.320-1', 'DISTRIBUIDORA', 'Coordinacion Editorial', '+57 310 555 0198', 'proveedores@libreriadanzara.com', 1),
+  (2, 'Penguin Random House Grupo Editorial', '830.056.120-4', 'EDITORIAL', 'Area Comercial', '+57 601 743 2200', 'distribucion@penguinrandomhouse.co', 1);
+
 INSERT IGNORE INTO libros (
   id, titulo, isbn, sinopsis, anio_publicacion, idioma, paginas, formato_id,
   precio_venta, precio_alquiler, stock_fisico, stock_minimo, portada_url,
-  categoria_id, autor_id, editorial_id, estado
+  categoria_id, autor_id, editorial_id, proveedor_id, estado_aprobacion, documento_ingreso, estado
 ) VALUES
   (
     '22222222-2222-4222-8222-222222222201',
@@ -655,7 +743,7 @@ INSERT IGNORE INTO libros (
     1967, 'Espanol', 496, 3,
     58000.00, 12000.00, 15, 3,
     'https://m.media-amazon.com/images/I/91S1vKWiZWL._SL1500_.jpg',
-    1, 1, 1,
+    1, 1, 1, 2, 'APROBADO', 'ING-INI-001',
     'DISPONIBLE'
   ),
   (
@@ -666,7 +754,7 @@ INSERT IGNORE INTO libros (
     1988, 'Espanol', 256, 3,
     64000.00, 14000.00, 7, 2,
     'https://images-na.ssl-images-amazon.com/images/S/compressed.photo.goodreads.com/books/1539358813i/42286901.jpg',
-    4, 4, 4,
+    4, 4, 4, 1, 'APROBADO', 'ING-INI-002',
     'DISPONIBLE'
   ),
   (
@@ -677,7 +765,7 @@ INSERT IGNORE INTO libros (
     2011, 'Espanol', 320, 2,
     52000.00, 10000.00, 0, 0,
     'https://m.media-amazon.com/images/I/71lpDUnEbQL._SL1500_.jpg',
-    5, 5, 1,
+    5, 5, 1, 2, 'APROBADO', 'ING-INI-003',
     'DISPONIBLE'
   ),
   (
@@ -688,7 +776,7 @@ INSERT IGNORE INTO libros (
     NULL, 'Espanol', NULL, 2,
     50000.00, 25000.00, 5, 3,
     'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTaxT-MmXXYS6mkyiAQvWfqVffyijLXTp0z1YxtKkv4OI08lV7wsFUZAwbh&s=10',
-    8, 7, 5,
+    8, 7, 5, 1, 'APROBADO', 'ING-INI-004',
     'DISPONIBLE'
   ),
   (
@@ -699,7 +787,7 @@ INSERT IGNORE INTO libros (
     NULL, 'Espanol', NULL, 1,
     150000.00, 75000.00, 4, 3,
     'https://assets-global.website-files.com/6034d7d1f3e0f52c50b2adee/6254541d8ae4df16d4e69bc8_6034d7d1f3e0f54529b2b1a1_Crimen-y-castigo-fiodor-dostoyevski-editorial-alma.jpeg',
-    7, 6, 2,
+    7, 6, 2, 1, 'APROBADO', 'ING-INI-005',
     'DISPONIBLE'
   );
 

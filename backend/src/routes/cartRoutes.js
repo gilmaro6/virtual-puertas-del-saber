@@ -1,10 +1,10 @@
 const express = require('express');
 const cartController = require('../controllers/cartController');
-const { verifyToken } = require('../middlewares/authMiddleware');
+const { verifyToken, requirePermission } = require('../middlewares/authMiddleware');
 
 const router = express.Router();
 
-router.use(verifyToken);
+router.use(verifyToken, requirePermission('COMPRAR_LIBROS', 'ALQUILAR_LIBROS'));
 
 router.get('/', cartController.getCart);
 router.post('/', cartController.addItem);

@@ -31,9 +31,12 @@
           <i class="bi bi-speedometer2"></i><span>Dashboard</span>
         </button>
 
-        <div class="admin-sidebar-group" data-group="catalogo">Catalogo</div>
-        <button type="button" class="admin-nav-btn" data-group="catalogo" data-section="booksTab" data-label="Gestion de Catalogo" data-perm="CATALOGO_CREAR,CATALOGO_EDITAR">
+        <div class="admin-sidebar-group" data-group="catalogo">Catalogo y Abastecimiento</div>
+        <button type="button" class="admin-nav-btn" data-group="catalogo" data-section="booksTab" data-label="Gestion de Catalogo" data-perm="CATALOGO_CREAR,CATALOGO_EDITAR,CATALOGO_APROBAR,CATALOGO_ELIMINAR">
           <i class="bi bi-book"></i><span>Libros</span>
+        </button>
+        <button type="button" class="admin-nav-btn" data-group="catalogo" data-section="suppliersTab" data-label="Proveedores y Trazabilidad" data-perm="PROVEEDORES_GESTIONAR">
+          <i class="bi bi-truck"></i><span>Proveedores</span>
         </button>
         <button type="button" class="admin-nav-btn" data-group="catalogo" data-section="paramsTab" data-label="Parametrizacion del Catalogo" data-perm="PARAMETRIZACION_GESTIONAR">
           <i class="bi bi-sliders"></i><span>Parametrizacion</span>
@@ -153,7 +156,15 @@
           </div>
 
           <div class="row g-4">
-            <div class="col-lg-6">
+            <div class="col-lg-4">
+              <div class="card card-pds shadow-sm h-100">
+                <div class="card-body">
+                  <h6 class="fw-bold text-primary mb-2"><i class="bi bi-hourglass-split"></i> Obras Pendientes de Revision</h6>
+                  <div id="pendingBooksList" class="small"></div>
+                </div>
+              </div>
+            </div>
+            <div class="col-lg-4">
               <div class="card card-pds shadow-sm h-100">
                 <div class="card-body">
                   <h6 class="fw-bold text-danger mb-2"><i class="bi bi-exclamation-triangle"></i> Alertas de Stock Bajo</h6>
@@ -161,7 +172,7 @@
                 </div>
               </div>
             </div>
-            <div class="col-lg-6">
+            <div class="col-lg-4">
               <div class="card card-pds shadow-sm h-100">
                 <div class="card-body">
                   <h6 class="fw-bold text-warning mb-2"><i class="bi bi-clock"></i> Alquileres Vencidos</h6>
@@ -175,13 +186,22 @@
         <!-- Libros -->
         <section class="admin-section d-none" id="booksTab">
           <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-            <h4 class="fw-bold mb-0">Gestion de Catalogo</h4>
+            <div>
+              <h4 class="fw-bold mb-0">Gestion de Catalogo y Revision Editorial</h4>
+              <small class="text-muted">Controla el proveedor de origen, documento de ingreso, responsable y aprobacion editorial.</small>
+            </div>
             <div class="d-flex flex-wrap align-items-center gap-2">
+              <select class="form-select form-select-sm" id="adminBookApprovalFilter" style="width: auto;">
+                <option value="">Todas las revisiones</option>
+                <option value="PENDIENTE_REVISION">Pendientes de revision</option>
+                <option value="APROBADO">Aprobados</option>
+                <option value="RECHAZADO">Rechazados</option>
+              </select>
               <form id="adminBookSearchForm" class="d-flex gap-1">
-                <input type="search" class="form-control form-control-sm" id="adminBookSearch" placeholder="Buscar titulo, autor o ISBN...">
+                <input type="search" class="form-control form-control-sm" id="adminBookSearch" placeholder="Buscar titulo, autor o proveedor...">
                 <button type="submit" class="btn btn-outline-primary btn-sm" title="Buscar"><i class="bi bi-search"></i></button>
               </form>
-              <button class="btn btn-pds btn-sm" data-bs-toggle="modal" data-bs-target="#bookModal" onclick="prepareNewBook()">
+              <button class="btn btn-pds btn-sm" id="newBookBtn" data-bs-toggle="modal" data-bs-target="#bookModal" onclick="prepareNewBook()">
                 <i class="bi bi-plus-lg"></i> Nuevo Libro
               </button>
             </div>
@@ -192,17 +212,98 @@
                 <tr>
                   <th>Portada</th>
                   <th>Titulo</th>
-                  <th>Autor</th>
-                  <th>Formato</th>
-                  <th>Venta</th>
-                  <th>Alquiler</th>
+                  <th>Proveedor / Trazabilidad</th>
+                  <th>Autor / Formato</th>
+                  <th>Precios</th>
                   <th>Stock</th>
-                  <th>Estado</th>
+                  <th>Revision</th>
                   <th>Acciones</th>
                 </tr>
               </thead>
               <tbody id="adminBooksTable"></tbody>
             </table>
+          </div>
+        </section>
+
+        <!-- Proveedores -->
+        <section class="admin-section d-none" id="suppliersTab">
+          <div class="row g-4">
+            <div class="col-lg-4">
+              <div class="card card-pds shadow-sm">
+                <div class="card-body">
+                  <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h5 class="fw-bold mb-0" id="supplierFormTitle">Registrar Proveedor</h5>
+                    <button type="button" class="btn btn-link btn-sm p-0 d-none" id="supplierCancelEditBtn" onclick="resetSupplierForm()">Cancelar</button>
+                  </div>
+                  <form id="supplierForm">
+                    <input type="hidden" id="supplierId">
+                    <div class="mb-2">
+                      <label class="form-label small fw-semibold">Tipo de Proveedor</label>
+                      <select class="form-select form-select-sm" id="supplierTipo" required>
+                        <option value="EDITORIAL">Editorial</option>
+                        <option value="DISTRIBUIDORA">Distribuidora / Libreria Aliada</option>
+                        <option value="USUARIO_PROVEEDOR">Usuario Proveedor / Autor Independiente</option>
+                      </select>
+                    </div>
+                    <div class="mb-2">
+                      <label class="form-label small fw-semibold">Usuario del Sistema (opcional)</label>
+                      <select class="form-select form-select-sm" id="supplierUsuarioId">
+                        <option value="">Sin usuario vinculado (proveedor externo)</option>
+                      </select>
+                    </div>
+                    <div class="mb-2">
+                      <label class="form-label small fw-semibold">Nombre o Razon Social</label>
+                      <input type="text" class="form-control form-control-sm" id="supplierNombre" placeholder="Ej. Editorial Norma S.A." required>
+                    </div>
+                    <div class="row g-2 mb-2">
+                      <div class="col-6">
+                        <label class="form-label small fw-semibold">NIT / Documento</label>
+                        <input type="text" class="form-control form-control-sm" id="supplierNit" placeholder="Ej. 900123456-1">
+                      </div>
+                      <div class="col-6">
+                        <label class="form-label small fw-semibold">Telefono</label>
+                        <input type="text" class="form-control form-control-sm" id="supplierTelefono" placeholder="300...">
+                      </div>
+                    </div>
+                    <div class="mb-2">
+                      <label class="form-label small fw-semibold">Correo de Contacto</label>
+                      <input type="email" class="form-control form-control-sm" id="supplierEmail" placeholder="contacto@editorial.com">
+                    </div>
+                    <div class="mb-2">
+                      <label class="form-label small fw-semibold">Direccion</label>
+                      <input type="text" class="form-control form-control-sm" id="supplierDireccion" placeholder="Ciudad o direccion comercial">
+                    </div>
+                    <div class="form-check form-switch mb-3">
+                      <input class="form-check-input" type="checkbox" id="supplierActivo" checked>
+                      <label class="form-check-label small" for="supplierActivo">Proveedor activo para ingresos</label>
+                    </div>
+                    <button type="submit" class="btn btn-pds btn-sm w-100">Guardar Proveedor</button>
+                  </form>
+                </div>
+              </div>
+            </div>
+            <div class="col-lg-8">
+              <div class="card card-pds shadow-sm">
+                <div class="card-body">
+                  <h5 class="fw-bold mb-3">Proveedores Parametrizados</h5>
+                  <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                      <thead>
+                        <tr>
+                          <th>Proveedor</th>
+                          <th>Tipo / NIT</th>
+                          <th>Usuario Vinculado</th>
+                          <th>Libros</th>
+                          <th>Estado</th>
+                          <th>Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody id="adminSuppliersTable"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -516,10 +617,16 @@
             <div class="card-body">
               <h6 class="fw-bold mb-2"><i class="bi bi-arrow-left-right"></i> Registrar Movimiento Manual (Entrada / Salida / Devolucion)</h6>
               <form id="inventoryAdjustForm" class="row g-2 align-items-end">
-                <div class="col-md-4">
+                <div class="col-md-3">
                   <label class="form-label small fw-semibold mb-1">Libro fisico</label>
                   <select class="form-select form-select-sm" id="invBookSelect" required>
                     <option value="">Seleccionar libro...</option>
+                  </select>
+                </div>
+                <div class="col-md-2">
+                  <label class="form-label small fw-semibold mb-1">Proveedor</label>
+                  <select class="form-select form-select-sm" id="invProveedorSelect">
+                    <option value="">Proveedor del libro</option>
                   </select>
                 </div>
                 <div class="col-sm-6 col-md-2">
@@ -530,16 +637,20 @@
                     <option value="DEVOLUCION">Devolucion (+)</option>
                   </select>
                 </div>
-                <div class="col-sm-6 col-md-2">
-                  <label class="form-label small fw-semibold mb-1">Cantidad</label>
+                <div class="col-sm-6 col-md-1">
+                  <label class="form-label small fw-semibold mb-1">Cant.</label>
                   <input type="number" class="form-control form-control-sm" id="invQtyInput" min="1" value="1" required>
                 </div>
-                <div class="col-md-3">
-                  <label class="form-label small fw-semibold mb-1">Motivo obligatorio</label>
-                  <input type="text" class="form-control form-control-sm" id="invReasonInput" placeholder="Ej. Compra editorial #450" minlength="4" required>
+                <div class="col-md-2">
+                  <label class="form-label small fw-semibold mb-1">Doc. / Remision</label>
+                  <input type="text" class="form-control form-control-sm" id="invDocRefInput" placeholder="Opcional (ej. REM-10)">
                 </div>
-                <div class="col-md-1">
-                  <button type="submit" class="btn btn-pds btn-sm w-100" title="Aplicar movimiento">Aplicar</button>
+                <div class="col-md-2">
+                  <label class="form-label small fw-semibold mb-1">Motivo obligatorio</label>
+                  <div class="input-group input-group-sm">
+                    <input type="text" class="form-control" id="invReasonInput" placeholder="Motivo..." minlength="4" required>
+                    <button type="submit" class="btn btn-pds" title="Aplicar movimiento">Aplicar</button>
+                  </div>
                 </div>
               </form>
             </div>
@@ -548,7 +659,7 @@
           <div class="table-responsive card-pds shadow-sm p-2">
             <table class="table table-sm table-striped align-middle mb-0">
               <thead>
-                <tr><th>Fecha</th><th>Libro</th><th>Tipo</th><th>Cantidad</th><th>Stock Ant.</th><th>Stock Nuevo</th><th>Motivo</th></tr>
+                <tr><th>Fecha</th><th>Libro</th><th>Proveedor / Doc.</th><th>Responsable</th><th>Tipo</th><th>Cant.</th><th>Stock Ant.</th><th>Stock Nuevo</th><th>Motivo</th></tr>
               </thead>
               <tbody id="inventoryHistoryTable"></tbody>
             </table>
@@ -645,6 +756,14 @@
               <div class="col-md-4">
                 <label class="form-label">Editorial</label>
                 <select class="form-select" id="bookEditorial"></select>
+              </div>
+              <div class="col-md-6">
+                <label class="form-label fw-semibold">Proveedor de Ingreso *</label>
+                <select class="form-select" id="bookProveedor" required></select>
+              </div>
+              <div class="col-md-6">
+                <label class="form-label fw-semibold">Documento / Remision de Ingreso</label>
+                <input type="text" class="form-control" id="bookDocIngreso" placeholder="Ej. FAC-PRV-2026-001 o ACTA-01">
               </div>
               <div class="col-md-3">
                 <label class="form-label">Formato</label>
@@ -897,6 +1016,37 @@
     </div>
   </div>
 
+  <!-- Modal Revision Editorial -->
+  <div class="modal fade" id="approvalModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header" style="background-color: var(--pds-primary); color: #ffffff;">
+          <h5 class="modal-title fw-bold">Revision Editorial de Obra</h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <form id="approvalForm">
+            <input type="hidden" id="approvalBookId">
+            <p class="small mb-2">Obra: <strong id="approvalBookTitle"></strong></p>
+            <p class="small text-muted mb-3" id="approvalBookTrace"></p>
+            <div class="mb-2">
+              <label class="form-label small fw-semibold">Decision Editorial</label>
+              <select class="form-select form-select-sm" id="approvalStatusSelect" required>
+                <option value="APROBADO">APROBADO (Publicar en catalogo)</option>
+                <option value="RECHAZADO">RECHAZADO (Devolver con observaciones)</option>
+              </select>
+            </div>
+            <div class="mb-3">
+              <label class="form-label small fw-semibold">Observacion de Revision</label>
+              <textarea class="form-control form-control-sm" id="approvalObservation" rows="3" placeholder="Obligatorio si se rechaza; opcional si se aprueba..."></textarea>
+            </div>
+            <button type="submit" class="btn btn-pds btn-sm w-100">Registrar Decision Editorial</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal Confirmacion Corporativo -->
   <div class="modal fade" id="confirmActionModal" tabindex="-1">
     <div class="modal-dialog modal-dialog-centered">
@@ -916,7 +1066,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
-  <script src="js/api.js?v=15"></script>
-  <script src="js/admin.js?v=15"></script>
+  <script src="js/api.js?v=16"></script>
+  <script src="js/admin.js?v=16"></script>
 </body>
 </html>

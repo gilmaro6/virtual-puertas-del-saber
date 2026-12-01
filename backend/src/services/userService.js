@@ -68,6 +68,19 @@ async function updateUser(userId, data, adminId, ipOrigen) {
     ]
   );
 
+  if (roleRows[0].nombre === 'PROVEEDOR') {
+    const [existingSup] = await pool.query('SELECT id FROM proveedores WHERE usuario_id = ? LIMIT 1', [userId]);
+    const fullName = `${data.nombre !== undefined ? data.nombre.trim() : current.nombre} ${data.apellido !== undefined ? data.apellido.trim() : current.apellido}`.trim();
+    const doc = (data.documento_identidad !== undefined ? data.documento_identidad : current.documento_identidad) || `PROV-${userId.slice(0, 8).toUpperCase()}`;
+    if (existingSup.length === 0) {
+      await pool.query(
+        `INSERT IGNORE INTO proveedores (nombre_razon_social, nit_documento, tipo_proveedor, usuario_id, contacto_nombre, telefono, email, activo, creado_por)
+         VALUES (?, ?, 'USUARIO_PROVEEDOR', ?, ?, ?, ?, 1, ?)`,
+        [fullName, doc, userId, fullName, current.telefono, current.email, adminId]
+      );
+    }
+  }
+
   await logAudit({
     usuarioId: adminId,
     accion: 'ADMIN_ACTUALIZAR_USUARIO',

@@ -30,7 +30,7 @@ async function ensureNoBooksLinked(column, id, entityLabel) {
 }
 
 async function listBooks({ q, categoria, formato, estado, sort = 'recent', page = 1, limit = 12 }) {
-  const conditions = [];
+  const conditions = ["estado_aprobacion = 'APROBADO'"];
   const params = [];
 
   if (q) {
@@ -179,7 +179,13 @@ async function createBook(data, usuarioId, ipOrigen) {
     autor_id = null,
     editorial_id = null,
     publicado_por = null,
-    modalidad_oferta = 'VENTA_ALQUILER'
+    modalidad_oferta = 'VENTA_ALQUILER',
+    proveedor_id = null,
+    ingresado_por = null,
+    aprobado_por = null,
+    estado_aprobacion = 'APROBADO',
+    observacion_revision = null,
+    documento_ingreso = null
   } = data;
 
   const validModalities = ['VENTA', 'ALQUILER', 'VENTA_ALQUILER', 'COMPARTIDO'];
@@ -188,6 +194,21 @@ async function createBook(data, usuarioId, ipOrigen) {
   if (!titulo || !formato_id) {
     throw new AppError('El titulo y el formato del libro son obligatorios', 400);
   }
+  if (!proveedor_id) {
+    throw new AppError('Debes seleccionar un proveedor para registrar el ingreso del libro', 400);
+  }
+
+  const [supRows] = await pool.query('SELECT id, activo FROM proveedores WHERE id = ?', [Number(proveedor_id)]);
+  if (supRows.length === 0 || !supRows[0].activo) {
+    throw new AppError('El proveedor seleccionado no existe o esta inactivo', 400);
+  }
+
+  const validApprovals = ['PENDIENTE_REVISION', 'APROBADO', 'RECHAZADO'];
+  const safeApproval = validApprovals.includes(estado_aprobacion) ? estado_aprobacion : 'APROBADO';
+  const resolvedIngresadoPor = ingresado_por || usuarioId;
+  const resolvedAprobadoPor = safeApproval === 'APROBADO' ? (aprobado_por || usuarioId) : null;
+  const resolvedFechaAprobacion = safeApproval === 'APROBADO' ? new Date() : null;
+  const cleanDocIngreso = documento_ingreso ? String(documento_ingreso).trim() : null;
 
   const finalVenta = safeModalidad === 'COMPARTIDO' || safeModalidad === 'ALQUILER' ? (safeModalidad === 'COMPARTIDO' ? 0 : Number(precio_venta) || 0) : Number(precio_venta);
   const finalAlquiler = safeModalidad === 'COMPARTIDO' ? 0 : Number(precio_alquiler) || 0;
@@ -227,8 +248,10 @@ async function createBook(data, usuarioId, ipOrigen) {
         id, titulo, isbn, sinopsis, anio_publicacion, idioma, paginas, formato_id,
         precio_venta, precio_alquiler, stock_fisico, stock_minimo,
         portada_url, archivo_digital_url, contenido_digital, dias_alquiler,
-        categoria_id, autor_id, editorial_id, publicado_por, modalidad_oferta, estado
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        categoria_id, autor_id, editorial_id, proveedor_id, ingresado_por,
+        aprobado_por, fecha_aprobacion, estado_aprobacion, observacion_revision, documento_ingreso,
+        publicado_por, modalidad_oferta, estado
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         titulo.trim(),
@@ -249,6 +272,13 @@ async function createBook(data, usuarioId, ipOrigen) {
         categoria_id ? Number(categoria_id) : null,
         autor_id ? Number(autor_id) : null,
         editorial_id ? Number(editorial_id) : null,
+        Number(proveedor_id),
+        resolvedIngresadoPor,
+        resolvedAprobadoPor,
+        resolvedFechaAprobacion,
+        safeApproval,
+        observacion_revision || null,
+        cleanDocIngreso,
         publicado_por || null,
         safeModalidad,
         estadoInicial
@@ -257,9 +287,18 @@ async function createBook(data, usuarioId, ipOrigen) {
 
     if (stockNum > 0) {
       await connection.query(
-        `INSERT INTO movimientos_inventario (id, libro_id, usuario_id, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-         VALUES (?, ?, ?, 'ENTRADA', ?, 0, ?, ?)`,
-        [uuidv4(), id, usuarioId, stockNum, stockNum, publicado_por ? 'Publicacion de libro por usuario autorizado' : 'Registro inicial de libro']
+        `INSERT INTO movimientos_inventario (id, libro_id, proveedor_id, usuario_id, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, documento_referencia, motivo)
+         VALUES (?, ?, ?, ?, 'ENTRADA', ?, 0, ?, ?, ?)`,
+        [
+          uuidv4(),
+          id,
+          Number(proveedor_id),
+          usuarioId,
+          stockNum,
+          stockNum,
+          cleanDocIngreso,
+          publicado_por ? 'Publicacion de libro por usuario/proveedor autorizado' : 'Registro inicial de libro'
+        ]
       );
     }
 
@@ -276,7 +315,14 @@ async function createBook(data, usuarioId, ipOrigen) {
     accion: publicado_por ? 'PUBLICAR_LIBRO_USUARIO' : 'CREAR_LIBRO',
     entidad: 'libros',
     entidadId: id,
-    detalle: { titulo: titulo.trim(), modalidad_oferta: safeModalidad, stock_fisico: stockNum },
+    detalle: {
+      titulo: titulo.trim(),
+      modalidad_oferta: safeModalidad,
+      stock_fisico: stockNum,
+      proveedor_id: Number(proveedor_id),
+      estado_aprobacion: safeApproval,
+      documento_ingreso: cleanDocIngreso
+    },
     ipOrigen
   });
 
@@ -295,6 +341,30 @@ async function updateBook(id, data, usuarioId, ipOrigen) {
   if (formats.length === 0) {
     throw new AppError('Formato seleccionado no existe', 400);
   }
+
+  let nextProveedorId = current.proveedor_id;
+  if (data.proveedor_id !== undefined) {
+    if (!data.proveedor_id) {
+      throw new AppError('Debes mantener un proveedor asociado al libro', 400);
+    }
+    const [supRows] = await pool.query('SELECT id, activo FROM proveedores WHERE id = ?', [Number(data.proveedor_id)]);
+    if (supRows.length === 0 || !supRows[0].activo) {
+      throw new AppError('El proveedor seleccionado no existe o esta inactivo', 400);
+    }
+    nextProveedorId = Number(data.proveedor_id);
+  }
+
+  const nextDocIngreso = data.documento_ingreso !== undefined
+    ? (data.documento_ingreso ? String(data.documento_ingreso).trim() : null)
+    : current.documento_ingreso;
+
+  const validApprovals = ['PENDIENTE_REVISION', 'APROBADO', 'RECHAZADO'];
+  const nextEstadoAprobacion = data.estado_aprobacion && validApprovals.includes(data.estado_aprobacion)
+    ? data.estado_aprobacion
+    : current.estado_aprobacion;
+  const nextAprobadoPor = data.aprobado_por !== undefined ? data.aprobado_por : current.aprobado_por;
+  const nextFechaAprobacion = data.fecha_aprobacion !== undefined ? data.fecha_aprobacion : current.fecha_aprobacion;
+  const nextObservacion = data.observacion_revision !== undefined ? data.observacion_revision : current.observacion_revision;
 
   const validModalities = ['VENTA', 'ALQUILER', 'VENTA_ALQUILER', 'COMPARTIDO'];
   const nextModalidad = data.modalidad_oferta && validModalities.includes(data.modalidad_oferta)
@@ -324,7 +394,9 @@ async function updateBook(id, data, usuarioId, ipOrigen) {
         titulo = ?, isbn = ?, sinopsis = ?, anio_publicacion = ?, idioma = ?, paginas = ?,
         formato_id = ?, precio_venta = ?, precio_alquiler = ?, stock_fisico = ?, stock_minimo = ?,
         portada_url = ?, archivo_digital_url = ?, contenido_digital = ?, dias_alquiler = ?,
-        categoria_id = ?, autor_id = ?, editorial_id = ?, modalidad_oferta = ?, estado = ?
+        categoria_id = ?, autor_id = ?, editorial_id = ?, proveedor_id = ?, documento_ingreso = ?,
+        estado_aprobacion = ?, aprobado_por = ?, fecha_aprobacion = ?, observacion_revision = ?,
+        modalidad_oferta = ?, estado = ?
        WHERE id = ?`,
       [
         data.titulo !== undefined ? data.titulo.trim() : current.titulo,
@@ -345,6 +417,12 @@ async function updateBook(id, data, usuarioId, ipOrigen) {
         data.categoria_id !== undefined ? (data.categoria_id ? Number(data.categoria_id) : null) : current.categoria_id,
         data.autor_id !== undefined ? (data.autor_id ? Number(data.autor_id) : null) : current.autor_id,
         data.editorial_id !== undefined ? (data.editorial_id ? Number(data.editorial_id) : null) : current.editorial_id,
+        nextProveedorId,
+        nextDocIngreso,
+        nextEstadoAprobacion,
+        nextAprobadoPor,
+        nextFechaAprobacion,
+        nextObservacion,
         nextModalidad,
         nextEstado,
         id
@@ -353,15 +431,17 @@ async function updateBook(id, data, usuarioId, ipOrigen) {
 
     if (nextStock !== current.stock_fisico) {
       await connection.query(
-        `INSERT INTO movimientos_inventario (id, libro_id, usuario_id, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-         VALUES (?, ?, ?, 'AJUSTE', ?, ?, ?, ?)`,
+        `INSERT INTO movimientos_inventario (id, libro_id, proveedor_id, usuario_id, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, documento_referencia, motivo)
+         VALUES (?, ?, ?, ?, 'AJUSTE', ?, ?, ?, ?, ?)`,
         [
           uuidv4(),
           id,
+          nextProveedorId,
           usuarioId,
           Math.abs(nextStock - current.stock_fisico),
           current.stock_fisico,
           nextStock,
+          nextDocIngreso,
           data.motivo_ajuste || 'Actualizacion manual de inventario'
         ]
       );
@@ -380,7 +460,7 @@ async function updateBook(id, data, usuarioId, ipOrigen) {
     accion: 'ACTUALIZAR_LIBRO',
     entidad: 'libros',
     entidadId: id,
-    detalle: { stock_anterior: current.stock_fisico, stock_nuevo: nextStock },
+    detalle: { stock_anterior: current.stock_fisico, stock_nuevo: nextStock, proveedor_id: nextProveedorId },
     ipOrigen
   });
 
@@ -441,7 +521,7 @@ async function getMyFavorites(usuarioId) {
     `SELECT v.*, fav.creado_en AS guardado_en
      FROM favoritos fav
      INNER JOIN vw_catalogo_libros v ON fav.libro_id = v.id
-     WHERE fav.usuario_id = ? AND v.estado != 'DESCONTINUADO'
+     WHERE fav.usuario_id = ? AND v.estado != 'DESCONTINUADO' AND v.estado_aprobacion = 'APROBADO'
      ORDER BY fav.creado_en DESC`,
     [usuarioId]
   );
@@ -699,11 +779,278 @@ async function getMyPublicationForEditor(id, usuarioId, userPerms = []) {
   return book;
 }
 
+async function ensureUserSupplier(usuarioId) {
+  const [existing] = await pool.query('SELECT * FROM proveedores WHERE usuario_id = ? LIMIT 1', [usuarioId]);
+  if (existing.length > 0) {
+    if (!existing[0].activo) {
+      throw new AppError('Tu registro como proveedor se encuentra inactivo. Contacta al administrador.', 403);
+    }
+    return existing[0];
+  }
+
+  const [users] = await pool.query(
+    'SELECT id, nombre, apellido, email, telefono, direccion FROM usuarios WHERE id = ?',
+    [usuarioId]
+  );
+  if (users.length === 0) {
+    throw new AppError('Usuario publicador no encontrado', 404);
+  }
+  const u = users[0];
+  const nombreRazon = `${u.nombre} ${u.apellido}`.trim();
+
+  const [res] = await pool.query(
+    `INSERT INTO proveedores (tipo_proveedor, usuario_id, nombre_razon_social, email, telefono, direccion, activo)
+     VALUES ('USUARIO_PROVEEDOR', ?, ?, ?, ?, ?, 1)`,
+    [usuarioId, nombreRazon, u.email, u.telefono || null, u.direccion || null]
+  );
+  const [created] = await pool.query('SELECT * FROM proveedores WHERE id = ?', [res.insertId]);
+  return created[0];
+}
+
+async function listSuppliers() {
+  const [rows] = await pool.query(
+    `SELECT pr.*, u.email AS usuario_email, u.rol AS usuario_rol,
+            (SELECT COUNT(*) FROM libros l WHERE l.proveedor_id = pr.id) AS total_libros
+     FROM proveedores pr
+     LEFT JOIN usuarios u ON pr.usuario_id = u.id
+     ORDER BY pr.activo DESC, pr.nombre_razon_social ASC`
+  );
+  return rows;
+}
+
+async function createSupplier(data, usuarioId, ipOrigen) {
+  const {
+    tipo_proveedor = 'EDITORIAL',
+    usuario_id = null,
+    nombre_razon_social,
+    nit_documento = null,
+    email = null,
+    telefono = null,
+    direccion = null,
+    activo = true
+  } = data;
+
+  if (!nombre_razon_social || !String(nombre_razon_social).trim()) {
+    throw new AppError('El nombre o razon social del proveedor es obligatorio', 400);
+  }
+  const validTypes = ['EDITORIAL', 'DISTRIBUIDORA', 'USUARIO_PROVEEDOR'];
+  if (!validTypes.includes(tipo_proveedor)) {
+    throw new AppError('Tipo de proveedor invalido', 400);
+  }
+
+  const cleanUserId = usuario_id ? String(usuario_id).trim() : null;
+  if (cleanUserId) {
+    const [uRows] = await pool.query('SELECT id FROM usuarios WHERE id = ?', [cleanUserId]);
+    if (uRows.length === 0) {
+      throw new AppError('El usuario vinculado no existe', 404);
+    }
+    const [dup] = await pool.query('SELECT id FROM proveedores WHERE usuario_id = ?', [cleanUserId]);
+    if (dup.length > 0) {
+      throw new AppError('Este usuario ya tiene un proveedor vinculado', 409);
+    }
+  }
+
+  const [res] = await pool.query(
+    `INSERT INTO proveedores (tipo_proveedor, usuario_id, nombre_razon_social, nit_documento, email, telefono, direccion, activo)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      tipo_proveedor,
+      cleanUserId,
+      String(nombre_razon_social).trim(),
+      nit_documento ? String(nit_documento).trim() : null,
+      email ? String(email).trim() : null,
+      telefono ? String(telefono).trim() : null,
+      direccion ? String(direccion).trim() : null,
+      activo === false || activo === 0 ? 0 : 1
+    ]
+  );
+
+  await logAudit({
+    usuarioId,
+    accion: 'CREAR_PROVEEDOR',
+    entidad: 'proveedores',
+    entidadId: String(res.insertId),
+    detalle: { nombre_razon_social: String(nombre_razon_social).trim(), tipo_proveedor, usuario_id: cleanUserId },
+    ipOrigen
+  });
+
+  const [rows] = await pool.query('SELECT * FROM proveedores WHERE id = ?', [res.insertId]);
+  return rows[0];
+}
+
+async function updateSupplier(id, data, usuarioId, ipOrigen) {
+  const numericId = Number(id);
+  const [rows] = await pool.query('SELECT * FROM proveedores WHERE id = ?', [numericId]);
+  if (rows.length === 0) {
+    throw new AppError('Proveedor no encontrado', 404);
+  }
+  const current = rows[0];
+
+  const nextTipo = data.tipo_proveedor || current.tipo_proveedor;
+  const validTypes = ['EDITORIAL', 'DISTRIBUIDORA', 'USUARIO_PROVEEDOR'];
+  if (!validTypes.includes(nextTipo)) {
+    throw new AppError('Tipo de proveedor invalido', 400);
+  }
+
+  const nextNombre = data.nombre_razon_social !== undefined ? String(data.nombre_razon_social).trim() : current.nombre_razon_social;
+  if (!nextNombre) {
+    throw new AppError('El nombre o razon social es obligatorio', 400);
+  }
+
+  let nextUsuarioId = current.usuario_id;
+  if (data.usuario_id !== undefined) {
+    nextUsuarioId = data.usuario_id ? String(data.usuario_id).trim() : null;
+    if (nextUsuarioId) {
+      const [uRows] = await pool.query('SELECT id FROM usuarios WHERE id = ?', [nextUsuarioId]);
+      if (uRows.length === 0) {
+        throw new AppError('El usuario vinculado no existe', 404);
+      }
+      const [dup] = await pool.query('SELECT id FROM proveedores WHERE usuario_id = ? AND id != ?', [nextUsuarioId, numericId]);
+      if (dup.length > 0) {
+        throw new AppError('Este usuario ya esta vinculado a otro proveedor', 409);
+      }
+    }
+  }
+
+  const nextActivo = data.activo !== undefined ? (data.activo === false || data.activo === 0 ? 0 : 1) : current.activo;
+
+  await pool.query(
+    `UPDATE proveedores SET
+      tipo_proveedor = ?, usuario_id = ?, nombre_razon_social = ?, nit_documento = ?,
+      email = ?, telefono = ?, direccion = ?, activo = ?
+     WHERE id = ?`,
+    [
+      nextTipo,
+      nextUsuarioId,
+      nextNombre,
+      data.nit_documento !== undefined ? (data.nit_documento ? String(data.nit_documento).trim() : null) : current.nit_documento,
+      data.email !== undefined ? (data.email ? String(data.email).trim() : null) : current.email,
+      data.telefono !== undefined ? (data.telefono ? String(data.telefono).trim() : null) : current.telefono,
+      data.direccion !== undefined ? (data.direccion ? String(data.direccion).trim() : null) : current.direccion,
+      nextActivo,
+      numericId
+    ]
+  );
+
+  await logAudit({
+    usuarioId,
+    accion: 'ACTUALIZAR_PROVEEDOR',
+    entidad: 'proveedores',
+    entidadId: String(numericId),
+    detalle: { nombre_razon_social: nextNombre, activo: nextActivo },
+    ipOrigen
+  });
+
+  const [updated] = await pool.query('SELECT * FROM proveedores WHERE id = ?', [numericId]);
+  return updated[0];
+}
+
+async function deleteSupplier(id, usuarioId, ipOrigen) {
+  const numericId = Number(id);
+  const [rows] = await pool.query('SELECT * FROM proveedores WHERE id = ?', [numericId]);
+  if (rows.length === 0) {
+    throw new AppError('Proveedor no encontrado', 404);
+  }
+
+  await ensureNoBooksLinked('proveedor_id', numericId, 'este proveedor');
+  await pool.query('DELETE FROM proveedores WHERE id = ?', [numericId]);
+
+  await logAudit({
+    usuarioId,
+    accion: 'ELIMINAR_PROVEEDOR',
+    entidad: 'proveedores',
+    entidadId: String(numericId),
+    detalle: { nombre_razon_social: rows[0].nombre_razon_social },
+    ipOrigen
+  });
+}
+
+async function listAdminBooks({ q, estado_aprobacion, proveedor_id, estado } = {}) {
+  const conditions = [];
+  const params = [];
+
+  if (q && String(q).trim()) {
+    const term = `%${String(q).trim()}%`;
+    conditions.push('(titulo LIKE ? OR autor_nombre LIKE ? OR isbn LIKE ? OR proveedor_nombre LIKE ?)');
+    params.push(term, term, term, term);
+  }
+  if (estado_aprobacion) {
+    conditions.push('estado_aprobacion = ?');
+    params.push(estado_aprobacion);
+  }
+  if (proveedor_id) {
+    conditions.push('proveedor_id = ?');
+    params.push(Number(proveedor_id));
+  }
+  if (estado) {
+    conditions.push('estado = ?');
+    params.push(estado);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const [rows] = await pool.query(
+    `SELECT * FROM vw_catalogo_libros
+     ${whereClause}
+     ORDER BY FIELD(estado_aprobacion, 'PENDIENTE_REVISION', 'RECHAZADO', 'APROBADO'), creado_en DESC
+     LIMIT 200`,
+    params
+  );
+  return rows;
+}
+
+async function reviewBookApproval(id, { estado_aprobacion, observacion_revision = null }, usuarioId, ipOrigen) {
+  const validTargets = ['APROBADO', 'RECHAZADO'];
+  if (!validTargets.includes(estado_aprobacion)) {
+    throw new AppError('Estado de aprobacion editorial invalido (usa APROBADO o RECHAZADO)', 400);
+  }
+  if (estado_aprobacion === 'RECHAZADO' && (!observacion_revision || !String(observacion_revision).trim())) {
+    throw new AppError('Debes indicar el motivo de rechazo en la observacion de revision', 400);
+  }
+
+  const [rows] = await pool.query('SELECT id, titulo, estado_aprobacion FROM libros WHERE id = ?', [id]);
+  if (rows.length === 0) {
+    throw new AppError('Libro no encontrado', 404);
+  }
+
+  await pool.query(
+    `UPDATE libros
+     SET estado_aprobacion = ?, aprobado_por = ?, fecha_aprobacion = NOW(), observacion_revision = ?
+     WHERE id = ?`,
+    [estado_aprobacion, usuarioId, observacion_revision ? String(observacion_revision).trim() : null, id]
+  );
+
+  await logAudit({
+    usuarioId,
+    accion: 'REVISAR_APROBACION_LIBRO',
+    entidad: 'libros',
+    entidadId: id,
+    detalle: {
+      titulo: rows[0].titulo,
+      estado_anterior: rows[0].estado_aprobacion,
+      estado_nuevo: estado_aprobacion,
+      observacion_revision: observacion_revision ? String(observacion_revision).trim() : null
+    },
+    ipOrigen
+  });
+
+  return getBookById(id);
+}
+
 async function createMyPublication(data, usuarioId, ipOrigen) {
+  const supplier = await ensureUserSupplier(usuarioId);
+  const autoDoc = data.documento_ingreso && String(data.documento_ingreso).trim()
+    ? String(data.documento_ingreso).trim()
+    : `AUTOPUB-${Date.now().toString().slice(-6)}`;
+
   return createBook(
     {
       ...data,
       publicado_por: usuarioId,
+      proveedor_id: supplier.id,
+      ingresado_por: usuarioId,
+      aprobado_por: null,
+      estado_aprobacion: 'PENDIENTE_REVISION',
+      documento_ingreso: autoDoc,
       archivo_digital_url: null
     },
     usuarioId,
@@ -713,11 +1060,17 @@ async function createMyPublication(data, usuarioId, ipOrigen) {
 
 async function updateMyPublication(id, data, usuarioId, userPerms = [], ipOrigen) {
   await getMyPublicationForEditor(id, usuarioId, userPerms);
+  const supplier = await ensureUserSupplier(usuarioId);
   return updateBook(
     id,
     {
       ...data,
-      archivo_digital_url: null
+      proveedor_id: supplier.id,
+      archivo_digital_url: null,
+      estado_aprobacion: 'PENDIENTE_REVISION',
+      aprobado_por: null,
+      fecha_aprobacion: null,
+      observacion_revision: 'Modificado por publicador; pendiente de validacion editorial'
     },
     usuarioId,
     ipOrigen
@@ -731,17 +1084,24 @@ async function deleteMyPublication(id, usuarioId, userPerms = [], ipOrigen) {
 
 module.exports = {
   listBooks,
+  listAdminBooks,
   getBookById,
   getBookForEditor,
   getCatalogMetadata,
   createBook,
   updateBook,
   deleteBook,
+  reviewBookApproval,
   listMyPublications,
   getMyPublicationForEditor,
   createMyPublication,
   updateMyPublication,
   deleteMyPublication,
+  listSuppliers,
+  createSupplier,
+  updateSupplier,
+  deleteSupplier,
+  ensureUserSupplier,
   addOrUpdateReview,
   getMyFavorites,
   toggleFavorite,

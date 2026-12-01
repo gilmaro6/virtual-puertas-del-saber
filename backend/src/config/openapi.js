@@ -215,14 +215,61 @@ const openApiSpec = {
       get: {
         tags: ['Catalogo'],
         security: [{ BearerAuth: [] }],
-        summary: 'Listar libros propios publicados por el cliente autorizado (PUBLICAR_LIBROS_PROPIOS)',
-        responses: { 200: { description: 'Lista de publicaciones y metricas de seguridad' } }
+        summary: 'Listar libros propios publicados por usuario o proveedor autorizado (PUBLICAR_LIBROS_PROPIOS)',
+        responses: { 200: { description: 'Lista de publicaciones y estado de revision editorial' } }
       },
       post: {
         tags: ['Catalogo'],
         security: [{ BearerAuth: [] }],
-        summary: 'Publicar libro propio para compartir gratis, alquilar o vender con proteccion de visor',
-        responses: { 201: { description: 'Libro publicado en catalogo' } }
+        summary: 'Postular libro propio/proveedor con trazabilidad automatica (ingresa como PENDIENTE_REVISION)',
+        responses: { 201: { description: 'Libro postulado para revision editorial' } }
+      }
+    },
+    '/books/admin/list': {
+      get: {
+        tags: ['Catalogo'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Listar catalogo completo incluyendo pendientes de revision y rechazados (uso administrativo)',
+        responses: { 200: { description: 'Listado administrativo de libros y trazabilidad' } }
+      }
+    },
+    '/books/suppliers': {
+      get: {
+        tags: ['Catalogo'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Listar proveedores parametrizados (editoriales, distribuidoras y usuarios proveedores)',
+        responses: { 200: { description: 'Lista de proveedores' } }
+      },
+      post: {
+        tags: ['Catalogo'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Registrar un nuevo proveedor (permiso PROVEEDORES_GESTIONAR)',
+        responses: { 201: { description: 'Proveedor creado' } }
+      }
+    },
+    '/books/suppliers/{id}': {
+      put: {
+        tags: ['Catalogo'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Actualizar proveedor existente',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: { 200: { description: 'Proveedor actualizado' } }
+      },
+      delete: {
+        tags: ['Catalogo'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Eliminar proveedor sin libros asociados',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: { 200: { description: 'Proveedor eliminado' }, 409: { description: 'Tiene libros asociados' } }
+      }
+    },
+    '/books/{id}/approval': {
+      patch: {
+        tags: ['Catalogo'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Aprobar o rechazar una obra pendiente de revision editorial (CATALOGO_APROBAR)',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { 200: { description: 'Decision editorial registrada' } }
       }
     },
     '/books/{id}': {

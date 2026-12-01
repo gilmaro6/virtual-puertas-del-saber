@@ -171,9 +171,44 @@ test('validateCouponPayload rechaza porcentaje mayor a 100', () => {
   assert.equal(err.statusCode, 400);
 });
 
+test('requirePermission rechaza ADMIN sin permiso COMPRAR_LIBROS (sin bypass por rol)', () => {
+  const middleware = requirePermission('COMPRAR_LIBROS', 'ALQUILAR_LIBROS');
+  const req = {
+    user: {
+      id: 'admin-1',
+      rol: 'ADMIN',
+      permisos: ['PANEL_ADMIN_ACCESO', 'DASHBOARD_VER', 'PROVEEDORES_GESTIONAR']
+    }
+  };
+  let capturedErr;
+  middleware(req, {}, (err) => {
+    capturedErr = err;
+  });
+  assert.ok(capturedErr);
+  assert.equal(capturedErr.statusCode, 403);
+});
+
+test('validateBookPayload rechaza proveedor_id invalido y acepta proveedor_id entero positivo', () => {
+  let errInvalid;
+  validateBookPayload({ method: 'POST', body: { titulo: 'Obra', proveedor_id: 0 } }, {}, (e) => {
+    errInvalid = e;
+  });
+  assert.ok(errInvalid);
+  assert.equal(errInvalid.statusCode, 400);
+
+  let errValid;
+  validateBookPayload({ method: 'POST', body: { titulo: 'Obra', proveedor_id: 1 } }, {}, (e) => {
+    errValid = e;
+  });
+  assert.equal(errValid, undefined);
+});
+
 test('openApiSpec define version 3.0.3 y documenta endpoints principales', () => {
   assert.equal(openApiSpec.openapi, '3.0.3');
   assert.ok(openApiSpec.paths['/books']);
+  assert.ok(openApiSpec.paths['/books/suppliers']);
+  assert.ok(openApiSpec.paths['/books/admin/list']);
+  assert.ok(openApiSpec.paths['/books/{id}/approval']);
   assert.ok(openApiSpec.paths['/orders']);
   assert.ok(openApiSpec.paths['/coupons/validate']);
   assert.ok(openApiSpec.paths['/orders/reader/{bookId}/progress']);

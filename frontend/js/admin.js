@@ -3,6 +3,8 @@ let cachedUsers = [];
 let cachedRoles = [];
 let cachedAllPermissions = [];
 let cachedMeta = { categorias: [], autores: [], editoriales: [], formatos: [] };
+let cachedSuppliers = [];
+let cachedAdminBooks = [];
 let cachedRentals = [];
 let cachedCoupons = [];
 let salesChartInstance = null;
@@ -50,7 +52,6 @@ function confirmAdminAction({ title = 'Confirmar accion', message = '¿Deseas co
 function hasPerm(permCode) {
   const user = getStoredUser();
   if (!user) return false;
-  if (user.rol === 'ADMIN') return true;
   return (user.permisos || []).includes(permCode);
 }
 
@@ -99,6 +100,11 @@ function applySidebarPermissions() {
 
   if (firstVisibleSection) {
     switchAdminSection(firstVisibleSection);
+  }
+
+  const newBookBtn = document.getElementById('newBookBtn');
+  if (newBookBtn) {
+    newBookBtn.classList.toggle('d-none', !hasPerm('CATALOGO_CREAR'));
   }
 }
 
@@ -154,7 +160,8 @@ function checkAdminSession() {
 function renderAlertsBell(alertas) {
   const stockAlerts = alertas.stock_bajo || [];
   const rentalAlerts = alertas.alquileres_vencidos || [];
-  const total = stockAlerts.length + rentalAlerts.length;
+  const pendingBooks = alertas.libros_pendientes || [];
+  const total = stockAlerts.length + rentalAlerts.length + pendingBooks.length;
 
   const badge = document.getElementById('alertsBellBadge');
   const summary = document.getElementById('alertsBellSummary');
@@ -174,6 +181,12 @@ function renderAlertsBell(alertas) {
   }
 
   const itemsHtml = [
+    ...pendingBooks.slice(0, 4).map((b) => `
+      <div class="d-flex align-items-start gap-2 border-bottom py-1">
+        <i class="bi bi-hourglass-split text-primary mt-1"></i>
+        <div><strong>Revision pendiente:</strong> ${b.titulo} (${b.proveedor_nombre || 'Usuario'})</div>
+      </div>
+    `),
     ...stockAlerts.slice(0, 4).map((b) => `
       <div class="d-flex align-items-start gap-2 border-bottom py-1">
         <i class="bi bi-exclamation-triangle-fill text-danger mt-1"></i>
@@ -248,6 +261,14 @@ async function loadDashboard() {
     `;
 
     renderAlertsBell(alertas);
+
+    const pendingEl = document.getElementById('pendingBooksList');
+    if (pendingEl) {
+      const pending = alertas.libros_pendientes || [];
+      pendingEl.innerHTML = pending.length > 0
+        ? pending.map((b) => `<div class="border-bottom py-1"><strong>${b.titulo}</strong> · ${b.proveedor_nombre || 'Sin proveedor'} <br><small class="text-muted">Ingresado por: ${b.ingresado_por_nombre || '-'} (${b.documento_ingreso || 'S/D'})</small></div>`).join('')
+        : '<span class="text-muted">No hay obras pendientes de aprobacion editorial.</span>';
+    }
 
     document.getElementById('lowStockList').innerHTML = alertas.stock_bajo.length > 0
       ? alertas.stock_bajo.map((b) => `<div class="border-bottom py-1"><strong>${b.titulo}</strong>: ${b.stock_fisico} und. (min. ${b.stock_minimo})</div>`).join('')
@@ -448,30 +469,174 @@ async function deleteParam(type, id) {
   }
 }
 
+// --- Proveedores y Catalogo ---
+
+function fillSupplierSelects() {
+  const activeSuppliers = cachedSuppliers.filter((s) => Number(s.activo) === 1);
+  const bookSupSelect = document.getElementById('bookProveedor');
+  if (bookSupSelect) {
+    bookSupSelect.innerHTML = '<option value="">Seleccionar proveedor...</option>' +
+      activeSuppliers.map((s) => `<option value="${s.id}">${s.nombre_razon_social} (${s.tipo_proveedor})</option>`).join('');
+  }
+  const invSupSelect = document.getElementById('invProveedorSelect');
+  if (invSupSelect) {
+    invSupSelect.innerHTML = '<option value="">Proveedor del libro</option>' +
+      activeSuppliers.map((s) => `<option value="${s.id}">${s.nombre_razon_social}</option>`).join('');
+  }
+}
+
+async function loadSuppliers() {
+  if (!hasPerm('PROVEEDORES_GESTIONAR') && !hasPerm('CATALOGO_CREAR') && !hasPerm('CATALOGO_EDITAR') && !hasPerm('INVENTARIO_VER')) {
+    return;
+  }
+  try {
+    const res = await apiRequest('/books/suppliers');
+    cachedSuppliers = res.data || [];
+    fillSupplierSelects();
+
+    const tbody = document.getElementById('adminSuppliersTable');
+    if (!tbody || !hasPerm('PROVEEDORES_GESTIONAR')) return;
+
+    if (cachedSuppliers.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-3">No hay proveedores registrados.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = cachedSuppliers.map((s) => `
+      <tr>
+        <td class="fw-semibold">
+          ${s.nombre_razon_social}
+          ${s.email ? `<br><small class="text-muted">${s.email}</small>` : ''}
+        </td>
+        <td>
+          <span class="badge bg-info-subtle text-dark border">${s.tipo_proveedor}</span>
+          ${s.nit_documento ? `<br><small class="text-muted">NIT/Doc: ${s.nit_documento}</small>` : ''}
+        </td>
+        <td class="small">${s.usuario_email ? `${s.usuario_email} (${s.usuario_rol})` : '<span class="text-muted">Externo</span>'}</td>
+        <td><span class="badge bg-light text-dark border">${s.total_libros || 0}</span></td>
+        <td><span class="badge bg-${s.activo ? 'success' : 'secondary'}">${s.activo ? 'ACTIVO' : 'INACTIVO'}</span></td>
+        <td>
+          <button class="btn btn-sm btn-outline-primary" onclick="editSupplier('${s.id}')" title="Editar"><i class="bi bi-pencil"></i></button>
+          <button class="btn btn-sm btn-outline-danger" onclick="deleteSupplier('${s.id}')" title="Eliminar"><i class="bi bi-trash"></i></button>
+        </td>
+      </tr>
+    `).join('');
+  } catch (error) {
+    showAdminAlert(error.message, 'warning');
+  }
+}
+
+function resetSupplierForm() {
+  document.getElementById('supplierForm').reset();
+  document.getElementById('supplierId').value = '';
+  document.getElementById('supplierActivo').checked = true;
+  document.getElementById('supplierFormTitle').textContent = 'Registrar Proveedor';
+  document.getElementById('supplierCancelEditBtn').classList.add('d-none');
+}
+
+function editSupplier(id) {
+  const s = cachedSuppliers.find((x) => String(x.id) === String(id));
+  if (!s) return;
+  document.getElementById('supplierId').value = s.id;
+  document.getElementById('supplierTipo').value = s.tipo_proveedor;
+  document.getElementById('supplierUsuarioId').value = s.usuario_id || '';
+  document.getElementById('supplierNombre').value = s.nombre_razon_social;
+  document.getElementById('supplierNit').value = s.nit_documento || '';
+  document.getElementById('supplierTelefono').value = s.telefono || '';
+  document.getElementById('supplierEmail').value = s.email || '';
+  document.getElementById('supplierDireccion').value = s.direccion || '';
+  document.getElementById('supplierActivo').checked = Boolean(s.activo);
+  document.getElementById('supplierFormTitle').textContent = 'Editar Proveedor';
+  document.getElementById('supplierCancelEditBtn').classList.remove('d-none');
+}
+
+async function deleteSupplier(id) {
+  const confirmed = await confirmAdminAction({
+    title: 'Eliminar proveedor',
+    message: '¿Deseas eliminar este proveedor? Solo es posible si no tiene libros asociados.',
+    confirmText: 'Eliminar proveedor',
+    variant: 'danger'
+  });
+  if (!confirmed) return;
+  try {
+    await apiRequest(`/books/suppliers/${id}`, { method: 'DELETE' });
+    showAdminAlert('Proveedor eliminado correctamente.', 'success');
+    await loadSuppliers();
+    await loadAuditHistory();
+  } catch (error) {
+    showAdminAlert(error.message, 'warning');
+  }
+}
+
+document.getElementById('supplierForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('supplierId').value;
+  const payload = {
+    tipo_proveedor: document.getElementById('supplierTipo').value,
+    usuario_id: document.getElementById('supplierUsuarioId').value || null,
+    nombre_razon_social: document.getElementById('supplierNombre').value,
+    nit_documento: document.getElementById('supplierNit').value || null,
+    telefono: document.getElementById('supplierTelefono').value || null,
+    email: document.getElementById('supplierEmail').value || null,
+    direccion: document.getElementById('supplierDireccion').value || null,
+    activo: document.getElementById('supplierActivo').checked
+  };
+  try {
+    if (id) {
+      await apiRequest(`/books/suppliers/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+      showAdminAlert('Proveedor actualizado correctamente.', 'success');
+    } else {
+      await apiRequest('/books/suppliers', { method: 'POST', body: JSON.stringify(payload) });
+      showAdminAlert('Proveedor registrado correctamente.', 'success');
+    }
+    resetSupplierForm();
+    await loadSuppliers();
+    await loadAuditHistory();
+  } catch (error) {
+    showAdminAlert(error.message, 'danger');
+  }
+});
+
 // --- Libros ---
 
+function getApprovalBadgeHtml(status) {
+  if (status === 'APROBADO') return '<span class="badge bg-success">APROBADO</span>';
+  if (status === 'RECHAZADO') return '<span class="badge bg-danger">RECHAZADO</span>';
+  return '<span class="badge bg-warning text-dark">PENDIENTE REVISION</span>';
+}
+
 async function loadAdminBooks(q = '') {
-  if (!hasPerm('CATALOGO_CREAR') && !hasPerm('CATALOGO_EDITAR')) return;
-  const params = new URLSearchParams({ limit: '50' });
+  if (!hasPerm('CATALOGO_CREAR') && !hasPerm('CATALOGO_EDITAR') && !hasPerm('CATALOGO_APROBAR') && !hasPerm('CATALOGO_ELIMINAR') && !hasPerm('INVENTARIO_VER')) {
+    return;
+  }
+  const params = new URLSearchParams();
   if (q && q.trim()) params.append('q', q.trim());
+  const approvalFilter = document.getElementById('adminBookApprovalFilter')?.value || '';
+  if (approvalFilter) params.append('estado_aprobacion', approvalFilter);
 
-  const res = await apiRequest(`/books?${params.toString()}`);
+  const queryStr = params.toString() ? `?${params.toString()}` : '';
+  const res = await apiRequest(`/books/admin/list${queryStr}`);
   const tbody = document.getElementById('adminBooksTable');
-  const items = res.data.items || [];
+  const items = res.data || [];
+  cachedAdminBooks = items;
 
-  if (!q) {
+  if (!q && !approvalFilter) {
     const invSelect = document.getElementById('invBookSelect');
     if (invSelect) {
-      const physicalBooks = items.filter((b) => b.formato !== 'DIGITAL');
+      const physicalBooks = items.filter((b) => b.formato !== 'DIGITAL' && b.estado !== 'DESCONTINUADO');
       invSelect.innerHTML = '<option value="">Seleccionar libro...</option>' +
         physicalBooks.map((b) => `<option value="${b.id}">${b.titulo} (Stock: ${b.stock_fisico})</option>`).join('');
     }
   }
 
   if (items.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-3">No se encontraron libros con ese criterio.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-3">No se encontraron libros con ese criterio.</td></tr>';
     return;
   }
+
+  const canEdit = hasPerm('CATALOGO_EDITAR');
+  const canDelete = hasPerm('CATALOGO_ELIMINAR');
+  const canApprove = hasPerm('CATALOGO_APROBAR');
 
   tbody.innerHTML = items.map((b) => `
     <tr>
@@ -483,22 +648,76 @@ async function loadAdminBooks(q = '') {
       </td>
       <td class="fw-semibold">
         ${b.titulo}
-        ${b.publicado_por ? `<br><span class="badge bg-info-subtle text-dark border">Usuario: ${b.publicador_nombre}</span>` : ''}
+        ${b.publicado_por ? `<br><span class="badge bg-info-subtle text-dark border">Auto-publicacion: ${b.publicador_nombre}</span>` : ''}
+        <br><span class="badge bg-${b.estado === 'DISPONIBLE' ? 'success' : 'secondary'}">${b.estado}</span>
       </td>
-      <td>${b.autor_nombre || '-'}</td>
-      <td><span class="badge bg-dark">${b.formato_nombre || b.formato}</span></td>
-      <td>${formatCurrency(b.precio_venta)}</td>
-      <td>${formatCurrency(b.precio_alquiler)}</td>
+      <td class="small">
+        <strong>${b.proveedor_nombre || 'Sin proveedor'}</strong>
+        ${b.documento_ingreso ? `<br><span class="text-muted">Doc: ${b.documento_ingreso}</span>` : ''}
+        <br><span class="text-muted">Ingresado: ${b.ingresado_por_nombre || 'Sistema'}</span>
+      </td>
+      <td class="small">
+        ${b.autor_nombre || '-'}
+        <br><span class="badge bg-dark">${b.formato_nombre || b.formato}</span>
+      </td>
+      <td class="small">
+        Venta: ${formatCurrency(b.precio_venta)}
+        <br>Alq: ${formatCurrency(b.precio_alquiler)}
+      </td>
       <td>${b.stock_fisico}</td>
-      <td><span class="badge bg-${b.estado === 'DISPONIBLE' ? 'success' : 'warning'}">${b.estado}</span></td>
-      <td>
+      <td class="small">
+        ${getApprovalBadgeHtml(b.estado_aprobacion)}
+        ${b.aprobado_por_nombre ? `<br><span class="text-muted">Rev: ${b.aprobado_por_nombre}</span>` : ''}
+        ${b.observacion_revision ? `<br><span class="text-muted">${b.observacion_revision}</span>` : ''}
+      </td>
+      <td class="text-nowrap">
         <a href="visor.html?bookId=${b.id}" target="_blank" class="btn btn-sm btn-outline-secondary" title="Previsualizar visor"><i class="bi bi-book-half"></i></a>
-        <button class="btn btn-sm btn-outline-primary" onclick="editBook('${b.id}')" title="Editar"><i class="bi bi-pencil"></i></button>
-        <button class="btn btn-sm btn-outline-danger" onclick="deleteBook('${b.id}')" title="Descontinuar"><i class="bi bi-trash"></i></button>
+        ${canApprove ? `<button class="btn btn-sm btn-outline-success" onclick="openApprovalModal('${b.id}')" title="Revision editorial"><i class="bi bi-clipboard-check"></i></button>` : ''}
+        ${canEdit ? `<button class="btn btn-sm btn-outline-primary" onclick="editBook('${b.id}')" title="Editar"><i class="bi bi-pencil"></i></button>` : ''}
+        ${canDelete ? `<button class="btn btn-sm btn-outline-danger" onclick="deleteBook('${b.id}')" title="Descontinuar"><i class="bi bi-trash"></i></button>` : ''}
       </td>
     </tr>
   `).join('');
 }
+
+function openApprovalModal(id) {
+  const b = cachedAdminBooks.find((x) => x.id === id);
+  if (!b) return;
+  document.getElementById('approvalBookId').value = b.id;
+  document.getElementById('approvalBookTitle').textContent = b.titulo;
+  document.getElementById('approvalBookTrace').textContent =
+    `Proveedor: ${b.proveedor_nombre || 'N/A'} · Documento: ${b.documento_ingreso || 'S/D'} · Ingresado por: ${b.ingresado_por_nombre || 'Sistema'}`;
+  document.getElementById('approvalStatusSelect').value = b.estado_aprobacion === 'RECHAZADO' ? 'RECHAZADO' : 'APROBADO';
+  document.getElementById('approvalObservation').value = b.observacion_revision || '';
+  new bootstrap.Modal(document.getElementById('approvalModal')).show();
+}
+
+document.getElementById('approvalForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('approvalBookId').value;
+  try {
+    await apiRequest(`/books/${id}/approval`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        estado_aprobacion: document.getElementById('approvalStatusSelect').value,
+        observacion_revision: document.getElementById('approvalObservation').value.trim() || null
+      })
+    });
+    bootstrap.Modal.getInstance(document.getElementById('approvalModal')).hide();
+    showAdminAlert('Revision editorial registrada correctamente.', 'success');
+    await Promise.all([
+      loadAdminBooks(document.getElementById('adminBookSearch').value),
+      loadDashboard(),
+      loadAuditHistory()
+    ]);
+  } catch (error) {
+    showAdminAlert(error.message, 'danger');
+  }
+});
+
+document.getElementById('adminBookApprovalFilter').addEventListener('change', () => {
+  loadAdminBooks(document.getElementById('adminBookSearch').value);
+});
 
 document.getElementById('adminBookSearchForm').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -561,6 +780,8 @@ function prepareNewBook() {
   document.getElementById('bookModalTitle').textContent = 'Registrar Libro';
   document.getElementById('bookForm').reset();
   document.getElementById('bookId').value = '';
+  document.getElementById('bookProveedor').value = '';
+  document.getElementById('bookDocIngreso').value = '';
   document.getElementById('bookModalidad').value = 'VENTA_ALQUILER';
   document.getElementById('bookDiasAlquiler').value = 15;
   document.getElementById('bookPortadaFile').value = '';
@@ -578,6 +799,8 @@ async function editBook(id) {
   document.getElementById('bookCategoria').value = b.categoria_id || '';
   document.getElementById('bookAutor').value = b.autor_id || '';
   document.getElementById('bookEditorial').value = b.editorial_id || '';
+  document.getElementById('bookProveedor').value = b.proveedor_id || '';
+  document.getElementById('bookDocIngreso').value = b.documento_ingreso || '';
   document.getElementById('bookFormato').value = b.formato_id || '';
   document.getElementById('bookModalidad').value = b.modalidad_oferta || 'VENTA_ALQUILER';
   document.getElementById('bookPrecioVenta').value = b.precio_venta;
@@ -618,6 +841,8 @@ document.getElementById('bookForm').addEventListener('submit', async (e) => {
     categoria_id: document.getElementById('bookCategoria').value || null,
     autor_id: document.getElementById('bookAutor').value || null,
     editorial_id: document.getElementById('bookEditorial').value || null,
+    proveedor_id: Number(document.getElementById('bookProveedor').value),
+    documento_ingreso: document.getElementById('bookDocIngreso').value.trim() || null,
     formato_id: document.getElementById('bookFormato').value,
     modalidad_oferta: document.getElementById('bookModalidad').value || 'VENTA_ALQUILER',
     precio_venta: Number(document.getElementById('bookPrecioVenta').value),
@@ -802,10 +1027,18 @@ async function deleteRole(roleId) {
 // --- Usuarios ---
 
 async function loadUsers(q = '') {
-  if (!hasPerm('USUARIOS_VER')) return;
+  if (!hasPerm('USUARIOS_VER') && !hasPerm('PROVEEDORES_GESTIONAR')) return;
   const query = q ? `?q=${encodeURIComponent(q)}` : '';
   const res = await apiRequest(`/users${query}`);
   cachedUsers = res.data;
+
+  const supUserSelect = document.getElementById('supplierUsuarioId');
+  if (supUserSelect) {
+    supUserSelect.innerHTML = '<option value="">Sin usuario vinculado (proveedor externo)</option>' +
+      cachedUsers.map((u) => `<option value="${u.id}">${u.nombre} ${u.apellido} (${u.email} · ${u.rol})</option>`).join('');
+  }
+
+  if (!hasPerm('USUARIOS_VER')) return;
 
   document.getElementById('adminUsersTable').innerHTML = cachedUsers.map((u) => `
     <tr>
@@ -861,6 +1094,7 @@ document.getElementById('userEditForm').addEventListener('submit', async (e) => 
     bootstrap.Modal.getInstance(document.getElementById('userEditModal')).hide();
     showAdminAlert('Usuario actualizado correctamente.', 'success');
     await loadUsers();
+    await loadSuppliers();
     await loadAuditHistory();
   } catch (error) { showAdminAlert(error.message, 'danger'); }
 });
@@ -1229,8 +1463,10 @@ document.getElementById('inventoryAdjustForm').addEventListener('submit', async 
       method: 'POST',
       body: JSON.stringify({
         libro_id: document.getElementById('invBookSelect').value,
+        proveedor_id: document.getElementById('invProveedorSelect').value || null,
         tipo: document.getElementById('invTypeSelect').value,
         cantidad: Number(document.getElementById('invQtyInput').value),
+        documento_referencia: document.getElementById('invDocRefInput').value.trim() || null,
         motivo: document.getElementById('invReasonInput').value
       })
     });
@@ -1258,6 +1494,11 @@ async function loadInventoryHistory() {
     <tr>
       <td class="small">${formatDate(m.creado_en)}</td>
       <td class="fw-semibold">${m.libro_titulo}</td>
+      <td class="small">
+        ${m.proveedor_nombre || '-'}
+        ${m.documento_referencia ? `<br><span class="text-muted">Ref: ${m.documento_referencia}</span>` : ''}
+      </td>
+      <td class="small">${m.usuario_nombre ? `${m.usuario_nombre} ${m.usuario_apellido || ''}` : 'Sistema'}</td>
       <td><span class="badge bg-${m.tipo_movimiento === 'ENTRADA' || m.tipo_movimiento === 'DEVOLUCION' ? 'success' : 'secondary'}">${m.tipo_movimiento}</span></td>
       <td>${m.cantidad}</td>
       <td>${m.stock_anterior}</td>
@@ -1336,6 +1577,7 @@ initSidebarControls();
 if (checkAdminSession()) {
   loadDashboard();
   loadMetaSelects();
+  loadSuppliers();
   loadRolesAndPermissions();
   loadAdminBooks();
   loadUsers();

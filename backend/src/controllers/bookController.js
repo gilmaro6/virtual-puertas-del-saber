@@ -9,6 +9,15 @@ async function listBooks(req, res, next) {
   }
 }
 
+async function listAdminBooks(req, res, next) {
+  try {
+    const rows = await bookService.listAdminBooks(req.query);
+    res.status(200).json({ status: 'ok', data: rows });
+  } catch (error) {
+    next(error);
+  }
+}
+
 async function getBookById(req, res, next) {
   try {
     const book = await bookService.getBookById(req.params.id);
@@ -256,19 +265,70 @@ async function uploadCover(req, res, next) {
   }
 }
 
+async function reviewBookApproval(req, res, next) {
+  try {
+    const book = await bookService.reviewBookApproval(req.params.id, req.body, req.user.id, req.ip);
+    res.status(200).json({ status: 'ok', message: 'Revision editorial registrada correctamente', data: book });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function listSuppliers(req, res, next) {
+  try {
+    const rows = await bookService.listSuppliers();
+    res.status(200).json({ status: 'ok', data: rows });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function createSupplier(req, res, next) {
+  try {
+    const supplier = await bookService.createSupplier(req.body, req.user.id, req.ip);
+    res.status(201).json({ status: 'ok', message: 'Proveedor registrado correctamente', data: supplier });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function updateSupplier(req, res, next) {
+  try {
+    const supplier = await bookService.updateSupplier(req.params.id, req.body, req.user.id, req.ip);
+    res.status(200).json({ status: 'ok', message: 'Proveedor actualizado correctamente', data: supplier });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function deleteSupplier(req, res, next) {
+  try {
+    await bookService.deleteSupplier(req.params.id, req.user.id, req.ip);
+    res.status(200).json({ status: 'ok', message: 'Proveedor eliminado correctamente' });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   listBooks,
+  listAdminBooks,
   getBookById,
   getBookForEditor,
   getCatalogMetadata,
   createBook,
   updateBook,
   deleteBook,
+  reviewBookApproval,
   listMyPublications,
   getMyPublicationForEditor,
   createMyPublication,
   updateMyPublication,
   deleteMyPublication,
+  listSuppliers,
+  createSupplier,
+  updateSupplier,
+  deleteSupplier,
   addOrUpdateReview,
   getMyFavorites,
   toggleFavorite,

@@ -1,6 +1,6 @@
 const express = require('express');
 const authController = require('../controllers/authController');
-const { verifyToken, requireRole } = require('../middlewares/authMiddleware');
+const { verifyToken, requirePermission } = require('../middlewares/authMiddleware');
 const { authLimiter } = require('../middlewares/rateLimiter');
 const {
   validateRegister,
@@ -19,6 +19,6 @@ router.post('/reset-password', authLimiter, validateResetPassword, authControlle
 router.get('/profile', verifyToken, authController.getProfile);
 router.put('/profile', verifyToken, authController.updateProfile);
 router.post('/logout', verifyToken, authController.logout);
-router.get('/admin-check', verifyToken, requireRole('ADMIN'), authController.checkAdminAccess);
+router.get('/admin-check', verifyToken, requirePermission('PANEL_ADMIN_ACCESO'), authController.checkAdminAccess);
 
 module.exports = router;

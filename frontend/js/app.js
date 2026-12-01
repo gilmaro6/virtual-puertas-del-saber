@@ -44,8 +44,13 @@ function showAlert(message, type = 'info', target = alertContainer) {
 function hasUserPerm(permCode) {
   const user = getStoredUser();
   if (!user) return false;
-  if (user.rol === 'ADMIN') return true;
   return (user.permisos || []).includes(permCode);
+}
+
+function canUseCustomerActions() {
+  const user = getStoredUser();
+  if (!user) return true;
+  return hasUserPerm('COMPRAR_LIBROS') || hasUserPerm('ALQUILAR_LIBROS');
 }
 
 function updateAuthUI() {
@@ -54,27 +59,41 @@ function updateAuthUI() {
   const userMenu = document.getElementById('userMenu');
   const userNameBtn = document.getElementById('userNameBtn');
   const adminLink = document.getElementById('adminLink');
+  const cartBtn = document.getElementById('cartBtn');
   const myPubBtn = document.getElementById('openMyPublicationsBtn');
   const heroPubBtn = document.getElementById('heroPublishBtn');
+  const favBtn = document.getElementById('openFavoritesBtn');
+  const libBtn = document.getElementById('openLibraryBtn');
+  const accBtn = document.getElementById('openAccountBtn');
 
   if (user) {
     authButtons.classList.add('d-none');
     userMenu.classList.remove('d-none');
     userNameBtn.textContent = `${user.nombre} (${user.rol})`;
-    if (hasUserPerm('PANEL_ADMIN_ACCESO')) {
-      adminLink.classList.remove('d-none');
-    } else {
-      adminLink.classList.add('d-none');
-    }
+
+    const isAdminPanel = hasUserPerm('PANEL_ADMIN_ACCESO');
+    const canBuyOrRent = hasUserPerm('COMPRAR_LIBROS') || hasUserPerm('ALQUILAR_LIBROS');
+    const canReadDigital = hasUserPerm('LEER_LIBROS_DIGITALES');
     const canPublish = hasUserPerm('PUBLICAR_LIBROS_PROPIOS');
+    const canFav = canBuyOrRent || canReadDigital;
+
+    adminLink.classList.toggle('d-none', !isAdminPanel);
+    if (cartBtn) cartBtn.classList.toggle('d-none', !canBuyOrRent);
     if (myPubBtn) myPubBtn.classList.toggle('d-none', !canPublish);
     if (heroPubBtn) heroPubBtn.classList.toggle('d-none', !canPublish);
+    if (favBtn) favBtn.classList.toggle('d-none', !canFav);
+    if (libBtn) libBtn.classList.toggle('d-none', !canReadDigital && !canPublish);
+    if (accBtn) accBtn.classList.toggle('d-none', !canBuyOrRent);
   } else {
     authButtons.classList.remove('d-none');
     userMenu.classList.add('d-none');
     adminLink.classList.add('d-none');
+    if (cartBtn) cartBtn.classList.remove('d-none');
     if (myPubBtn) myPubBtn.classList.add('d-none');
     if (heroPubBtn) heroPubBtn.classList.add('d-none');
+    if (favBtn) favBtn.classList.add('d-none');
+    if (libBtn) libBtn.classList.add('d-none');
+    if (accBtn) accBtn.classList.add('d-none');
   }
 }
 
@@ -146,7 +165,8 @@ async function loadMetadata() {
 
 async function loadFavoritesIds() {
   const badge = document.getElementById('favCountBadge');
-  if (!getToken()) {
+  const canFav = hasUserPerm('COMPRAR_LIBROS') || hasUserPerm('ALQUILAR_LIBROS') || hasUserPerm('LEER_LIBROS_DIGITALES');
+  if (!getToken() || !canFav) {
     favoriteBookIds = new Set();
     if (badge) badge.textContent = '0';
     return;
@@ -316,12 +336,36 @@ function getBookOfferPriceHtml(book) {
 function getBookActionButtonsHtml(book) {
   const mod = book.modalidad_oferta || 'VENTA_ALQUILER';
   const safeTitle = String(book.titulo || '').replace(/'/g, "\\'");
+  const user = getStoredUser();
+  const canBuy = !user || hasUserPerm('COMPRAR_LIBROS');
+  const canRent = !user || hasUserPerm('ALQUILAR_LIBROS');
+  const canRead = !user || hasUserPerm('LEER_LIBROS_DIGITALES') || (user && book.publicado_por === user.id);
+
+  if (user && !canBuy && !canRent && mod !== 'COMPARTIDO') {
+    return `
+      <span class="badge bg-light text-muted border d-flex align-items-center flex-grow-1 justify-content-center py-2">
+        Solo consulta (${user.rol})
+      </span>
+      <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Copiar enlace para compartir">
+        <i class="bi bi-share"></i>
+      </button>
+      <button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle">
+        <i class="bi bi-eye"></i>
+      </button>
+    `;
+  }
 
   if (mod === 'COMPARTIDO') {
     return `
-      <button class="btn btn-success btn-sm flex-grow-1" onclick="openSharedReader('${book.id}')">
-        <i class="bi bi-book-half"></i> Leer gratis
-      </button>
+      ${canRead ? `
+        <button class="btn btn-success btn-sm flex-grow-1" onclick="openSharedReader('${book.id}')">
+          <i class="bi bi-book-half"></i> Leer gratis
+        </button>
+      ` : `
+        <span class="badge bg-light text-muted border d-flex align-items-center flex-grow-1 justify-content-center py-2">
+          Solo consulta (${user.rol})
+        </span>
+      `}
       <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Copiar enlace para compartir">
         <i class="bi bi-share"></i>
       </button>
@@ -333,12 +377,14 @@ function getBookActionButtonsHtml(book) {
 
   if (mod === 'ALQUILER') {
     return `
-      <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'ALQUILER', true)">
-        <i class="bi bi-journal-check"></i> Alquilar
-      </button>
-      <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', 'ALQUILER', false)" title="Agregar alquiler al carrito">
-        <i class="bi bi-cart-plus"></i>
-      </button>
+      ${canRent ? `
+        <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'ALQUILER', true)">
+          <i class="bi bi-journal-check"></i> Alquilar
+        </button>
+        <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', 'ALQUILER', false)" title="Agregar alquiler al carrito">
+          <i class="bi bi-cart-plus"></i>
+        </button>
+      ` : ''}
       <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Compartir">
         <i class="bi bi-share"></i>
       </button>
@@ -350,12 +396,14 @@ function getBookActionButtonsHtml(book) {
 
   if (mod === 'VENTA') {
     return `
-      <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'COMPRA', true)">
-        <i class="bi bi-bag-check"></i> Comprar
-      </button>
-      <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', 'COMPRA', false)" title="Agregar al carrito">
-        <i class="bi bi-cart-plus"></i>
-      </button>
+      ${canBuy ? `
+        <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'COMPRA', true)">
+          <i class="bi bi-bag-check"></i> Comprar
+        </button>
+        <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', 'COMPRA', false)" title="Agregar al carrito">
+          <i class="bi bi-cart-plus"></i>
+        </button>
+      ` : ''}
       <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Compartir">
         <i class="bi bi-share"></i>
       </button>
@@ -366,15 +414,21 @@ function getBookActionButtonsHtml(book) {
   }
 
   return `
-    <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'COMPRA', true)">
-      <i class="bi bi-bag-check"></i> Comprar
-    </button>
-    <button class="btn btn-outline-primary btn-sm" onclick="addToCart('${book.id}', 'ALQUILER', true)">
-      Alquilar
-    </button>
-    <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', 'COMPRA', false)" title="Agregar al carrito y seguir viendo">
-      <i class="bi bi-cart-plus"></i>
-    </button>
+    ${canBuy ? `
+      <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'COMPRA', true)">
+        <i class="bi bi-bag-check"></i> Comprar
+      </button>
+    ` : ''}
+    ${canRent ? `
+      <button class="btn btn-outline-primary btn-sm" onclick="addToCart('${book.id}', 'ALQUILER', true)">
+        Alquilar
+      </button>
+    ` : ''}
+    ${(canBuy || canRent) ? `
+      <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', '${canBuy ? 'COMPRA' : 'ALQUILER'}', false)" title="Agregar al carrito y seguir viendo">
+        <i class="bi bi-cart-plus"></i>
+      </button>
+    ` : ''}
     <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Compartir">
       <i class="bi bi-share"></i>
     </button>
@@ -384,6 +438,7 @@ function getBookActionButtonsHtml(book) {
   `;
 }
 
+    const canShowFavBtn = !getStoredUser() || hasUserPerm('COMPRAR_LIBROS') || hasUserPerm('ALQUILAR_LIBROS') || hasUserPerm('LEER_LIBROS_DIGITALES');
     booksGrid.innerHTML = items.map((book) => {
       const isFav = favoriteBookIds.has(book.id);
       return `
@@ -394,9 +449,11 @@ function getBookActionButtonsHtml(book) {
                 ? `<img src="${resolveAssetUrl(book.portada_url)}" alt="${book.titulo}" class="book-cover-img" onerror="this.outerHTML='<div class=\\'book-cover-placeholder\\'><i class=\\'bi bi-journal-bookmark fs-1 mb-2\\'></i><span class=\\'small\\'>Sin portada</span></div>'">`
                 : `<div class="book-cover-placeholder"><i class="bi bi-journal-bookmark fs-1 mb-2"></i><span class="small fw-medium">${book.categoria_nombre || 'Danzara'}</span></div>`
               }
-              <button type="button" class="fav-btn ${isFav ? 'is-fav' : ''}" data-book-id="${book.id}" onclick="toggleFavorite('${book.id}')" title="${isFav ? 'Quitar de favoritos' : 'Guardar en favoritos'}">
-                <i class="bi bi-heart${isFav ? '-fill' : ''}"></i>
-              </button>
+              ${canShowFavBtn ? `
+                <button type="button" class="fav-btn ${isFav ? 'is-fav' : ''}" data-book-id="${book.id}" onclick="toggleFavorite('${book.id}')" title="${isFav ? 'Quitar de favoritos' : 'Guardar en favoritos'}">
+                  <i class="bi bi-heart${isFav ? '-fill' : ''}"></i>
+                </button>
+              ` : ''}
               <span class="badge badge-formato">${book.formato}</span>
             </div>
             <div class="card-body p-3 d-flex flex-column">
@@ -497,9 +554,11 @@ async function loadCart() {
   const badge = document.getElementById('cartBadge');
   const container = document.getElementById('cartItemsContainer');
 
-  if (!getToken()) {
+  if (!getToken() || !canUseCustomerActions()) {
     badge.textContent = '0';
-    container.innerHTML = '<p class="text-muted">Inicia sesion para gestionar tu carrito.</p>';
+    container.innerHTML = getToken()
+      ? '<p class="text-muted">Tu rol actual no incluye compras ni alquileres de libros.</p>'
+      : '<p class="text-muted">Inicia sesion para gestionar tu carrito.</p>';
     currentCartSubtotal = 0;
     currentCartItems = [];
     clearAppliedCoupon();
@@ -639,6 +698,7 @@ async function openBookDetail(bookId) {
         <div class="${book.portada_url ? 'col-md-8' : 'col-12'}">
           ${book.publicado_por ? `<span class="badge bg-primary-subtle text-primary border mb-2"><i class="bi bi-person-badge"></i> Publicado y protegido por ${book.publicador_nombre}</span>` : ''}
           <p class="mb-1"><strong>Autor:</strong> ${book.autor_nombre || book.publicador_nombre || 'N/A'} | <strong>Editorial:</strong> ${book.editorial_nombre || 'Independiente / Danzara'}</p>
+          <p class="mb-1"><strong>Origen / Proveedor:</strong> ${book.proveedor_nombre || 'Libreria Danzara'} ${book.documento_ingreso ? `<span class="text-muted small">(Doc: ${book.documento_ingreso})</span>` : ''}</p>
           <p class="mb-2"><strong>ISBN:</strong> ${book.isbn || 'N/A'} | <strong>Formato:</strong> ${book.formato} | <strong>Stock fisico:</strong> ${book.stock_fisico}</p>
           <p>${book.sinopsis || 'Sin descripcion disponible.'}</p>
           <div class="d-flex flex-wrap gap-2 mt-2">
@@ -649,7 +709,7 @@ async function openBookDetail(bookId) {
       <hr>
       <h6 class="fw-bold">Resenas (${book.total_resenas})</h6>
       <div class="mb-3">${reviewsHtml}</div>
-      ${getToken() ? `
+      ${getToken() && hasUserPerm('ESCRIBIR_RESENAS') ? `
         <form onsubmit="submitReview(event, '${book.id}')" class="border-top pt-3">
           <div class="row g-2">
             <div class="col-md-3">
@@ -669,7 +729,7 @@ async function openBookDetail(bookId) {
             </div>
           </div>
         </form>
-      ` : '<p class="small text-muted">Inicia sesion para dejar una resena.</p>'}
+      ` : `<p class="small text-muted">${getToken() ? 'Solo los usuarios con permiso de resenas pueden comentar libros.' : 'Inicia sesion para dejar una resena.'}</p>`}
     `;
   } catch (error) {
     body.innerHTML = `<div class="alert alert-danger">${error.message}</div>`;
@@ -1647,6 +1707,11 @@ async function loadMyPublications() {
 
     listEl.innerHTML = items.map((b) => {
       const safeTitle = String(b.titulo || '').replace(/'/g, "\\'");
+      const approvalBadge = b.estado_aprobacion === 'APROBADO'
+        ? '<span class="badge bg-success">APROBADO</span>'
+        : b.estado_aprobacion === 'RECHAZADO'
+          ? '<span class="badge bg-danger">RECHAZADO</span>'
+          : '<span class="badge bg-warning text-dark">PENDIENTE REVISION</span>';
       return `
         <div class="card border">
           <div class="card-body p-2 d-flex gap-2 align-items-start">
@@ -1657,7 +1722,7 @@ async function loadMyPublications() {
             <div class="flex-grow-1 min-w-0">
               <div class="d-flex justify-content-between align-items-start gap-2">
                 <strong class="small text-truncate">${b.titulo}</strong>
-                <span class="badge bg-${b.estado === 'DISPONIBLE' ? 'success' : 'warning'}">${b.estado}</span>
+                <div class="d-flex gap-1">${approvalBadge}<span class="badge bg-${b.estado === 'DISPONIBLE' ? 'success' : 'warning'}">${b.estado}</span></div>
               </div>
               <div class="small text-muted mb-1">
                 <span class="badge bg-light text-dark border">${b.formato}</span>
@@ -1667,6 +1732,12 @@ async function loadMyPublications() {
                   : ''
                 }
               </div>
+              <div class="small text-muted mb-1">
+                <i class="bi bi-truck"></i> Proveedor: <strong>${b.proveedor_nombre || 'Tu cuenta'}</strong>
+                ${b.documento_ingreso ? `· Doc: ${b.documento_ingreso}` : ''}
+                ${b.aprobado_por_nombre ? `· Revisor: ${b.aprobado_por_nombre}` : ''}
+              </div>
+              ${b.observacion_revision ? `<div class="small text-${b.estado_aprobacion === 'RECHAZADO' ? 'danger' : 'muted'} mb-1"><strong>Observacion:</strong> ${b.observacion_revision}</div>` : ''}
               <div class="small text-secondary mb-2">
                 <span class="me-2"><i class="bi bi-bag-check"></i> ${b.veces_adquirido || 0} adquir.</span>
                 <span class="me-2"><i class="bi bi-book-half"></i> ${b.total_lecturas || 0} lecturas</span>
