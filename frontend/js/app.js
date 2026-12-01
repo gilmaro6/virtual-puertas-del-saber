@@ -268,33 +268,6 @@ function goToPage(page) {
   window.scrollTo({ top: 180, behavior: 'smooth' });
 }
 
-async function loadBooks() {
-  const params = new URLSearchParams();
-  if (searchInput.value.trim()) params.append('q', searchInput.value.trim());
-  if (categoryFilter.value) params.append('categoria', categoryFilter.value);
-  if (formatFilter.value) params.append('formato', formatFilter.value);
-  if (sortFilter.value) params.append('sort', sortFilter.value);
-  params.append('page', String(currentPage));
-  params.append('limit', String(PAGE_LIMIT));
-
-  renderBooksSkeleton();
-
-  try {
-    const res = await apiRequest(`/books?${params.toString()}`);
-    const items = res.data.items || [];
-    const pagination = res.data.pagination || { total: items.length, page: 1, totalPages: 1 };
-
-    resultsCount.textContent = pagination.total > 0
-      ? `Mostrando ${items.length} de ${pagination.total} libro(s)`
-      : '0 libros encontrados';
-
-    renderPagination(pagination);
-
-    if (items.length === 0) {
-      booksGrid.innerHTML = '<div class="col-12"><div class="alert alert-light border text-center">No se encontraron libros con los filtros seleccionados.</div></div>';
-      return;
-    }
-
 function openSharedReader(bookId) {
   if (!getToken()) {
     showAlert('Inicia sesion para abrir este libro en el Visor Seguro.', 'info');
@@ -437,6 +410,33 @@ function getBookActionButtonsHtml(book) {
     </button>
   `;
 }
+
+async function loadBooks() {
+  const params = new URLSearchParams();
+  if (searchInput.value.trim()) params.append('q', searchInput.value.trim());
+  if (categoryFilter.value) params.append('categoria', categoryFilter.value);
+  if (formatFilter.value) params.append('formato', formatFilter.value);
+  if (sortFilter.value) params.append('sort', sortFilter.value);
+  params.append('page', String(currentPage));
+  params.append('limit', String(PAGE_LIMIT));
+
+  renderBooksSkeleton();
+
+  try {
+    const res = await apiRequest(`/books?${params.toString()}`);
+    const items = res.data.items || [];
+    const pagination = res.data.pagination || { total: items.length, page: 1, totalPages: 1 };
+
+    resultsCount.textContent = pagination.total > 0
+      ? `Mostrando ${items.length} de ${pagination.total} libro(s)`
+      : '0 libros encontrados';
+
+    renderPagination(pagination);
+
+    if (items.length === 0) {
+      booksGrid.innerHTML = '<div class="col-12"><div class="alert alert-light border text-center">No se encontraron libros con los filtros seleccionados.</div></div>';
+      return;
+    }
 
     const canShowFavBtn = !getStoredUser() || hasUserPerm('COMPRAR_LIBROS') || hasUserPerm('ALQUILAR_LIBROS') || hasUserPerm('LEER_LIBROS_DIGITALES');
     booksGrid.innerHTML = items.map((book) => {
@@ -1673,6 +1673,24 @@ function updatePubCoverPreview(url) {
   }
 }
 
+function updatePubDocBadge(docRef, labelText = null) {
+  const hiddenInput = document.getElementById('pubArchivoUrl');
+  const box = document.getElementById('pubDocBadgeBox');
+  const label = document.getElementById('pubDocBadgeLabel');
+  if (hiddenInput) hiddenInput.value = docRef || '';
+  if (!box || !label) return;
+  if (docRef) {
+    const extLabel = docRef.toLowerCase().endsWith('.pdf') ? 'PDF' : docRef.toLowerCase().endsWith('.docx') ? 'Word (.docx)' : 'Documento';
+    label.innerHTML = `<i class="bi bi-shield-lock-fill"></i> ${labelText || `${extLabel} protegido adjunto en servidor (sin descarga)`}`;
+    box.classList.remove('d-none');
+    box.classList.add('d-flex');
+  } else {
+    label.innerHTML = '';
+    box.classList.add('d-none');
+    box.classList.remove('d-flex');
+  }
+}
+
 function resetPublicationForm() {
   document.getElementById('myPublicationForm').reset();
   document.getElementById('pubBookId').value = '';
@@ -1683,6 +1701,11 @@ function resetPublicationForm() {
   document.getElementById('pubPrecioAlquiler').value = 10000;
   document.getElementById('pubStock').value = 5;
   document.getElementById('pubCoverStatus').textContent = 'JPG, PNG o WEBP (max. 2 MB).';
+  const docStatus = document.getElementById('pubDocStatus');
+  if (docStatus) {
+    docStatus.textContent = 'Sube el archivo PDF (.pdf) o Word (.docx) de hasta 15 MB. Se almacena protegido y se visualiza sin descarga ni capturas.';
+  }
+  updatePubDocBadge(null);
   updatePubCoverPreview('');
   updatePubFormFields();
 }
@@ -1792,6 +1815,7 @@ async function editMyPublication(bookId) {
     document.getElementById('pubPortadaUrl').value = b.portada_url || '';
     document.getElementById('pubSinopsis').value = b.sinopsis || '';
     document.getElementById('pubContenidoDigital').value = b.contenido_digital || '';
+    updatePubDocBadge(b.archivo_digital_url || null);
     updatePubCoverPreview(b.portada_url || '');
     updatePubFormFields();
   } catch (error) {
@@ -1860,15 +1884,67 @@ document.getElementById('pubPortadaFile').addEventListener('change', (e) => {
   reader.readAsDataURL(file);
 });
 
+const pubDocRemoveBtn = document.getElementById('pubDocRemoveBtn');
+if (pubDocRemoveBtn) {
+  pubDocRemoveBtn.addEventListener('click', () => {
+    updatePubDocBadge(null);
+    document.getElementById('pubDocStatus').textContent = 'Documento retirado. Sube un nuevo PDF/Word o usa texto opcional.';
+  });
+}
+
 document.getElementById('pubTextFileInput').addEventListener('change', (e) => {
   const file = e.target.files[0];
   if (!file) return;
+
+  const docStatus = document.getElementById('pubDocStatus');
+  const pubAlert = document.getElementById('pubAlert');
+  const ext = file.name.includes('.') ? '.' + file.name.split('.').pop().toLowerCase() : '';
+
+  if (ext === '.doc') {
+    docStatus.innerHTML = '<span class="text-danger">El formato .doc antiguo no esta soportado. Guardalo como .docx o .pdf.</span>';
+    e.target.value = '';
+    return;
+  }
+  if (!['.pdf', '.docx', '.txt', '.md'].includes(ext)) {
+    docStatus.innerHTML = '<span class="text-danger">Solo se permiten archivos .pdf, .docx, .txt o .md.</span>';
+    e.target.value = '';
+    return;
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    docStatus.innerHTML = '<span class="text-danger">El documento supera el limite de 15 MB.</span>';
+    e.target.value = '';
+    return;
+  }
+
+  docStatus.innerHTML = `<span class="text-primary"><i class="bi bi-hourglass-split"></i> Subiendo "${file.name}" al almacenamiento protegido...</span>`;
   const reader = new FileReader();
-  reader.onload = () => {
-    document.getElementById('pubContenidoDigital').value = String(reader.result || '');
-    showAlert('Texto cargado al area protegida. Se mostrara unicamente dentro del Visor Seguro.', 'info', document.getElementById('pubAlert'));
+  reader.onload = async () => {
+    try {
+      if (ext === '.pdf' || ext === '.docx') {
+        const res = await apiRequest('/books/upload-document', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl: reader.result, fileName: file.name })
+        });
+        const pagesLabel = res.data.pages ? ` · ${res.data.pages} pagina(s)` : '';
+        updatePubDocBadge(res.data.docRef, `"${res.data.fileName}"${pagesLabel} — Listo para Visor Seguro`);
+        docStatus.innerHTML = `<span class="text-success"><i class="bi bi-check-circle"></i> "${res.data.fileName}" cargado de forma privada sin descarga.</span>`;
+        showAlert('Documento PDF/Word adjuntado en almacenamiento seguro. Haz clic en Publicar/Guardar para aplicarlo.', 'info', pubAlert);
+      } else {
+        const res = await apiRequest('/books/extract-document', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl: reader.result, fileName: file.name })
+        });
+        document.getElementById('pubContenidoDigital').value = res.data.text;
+        docStatus.innerHTML = `<span class="text-success"><i class="bi bi-check-circle"></i> Texto "${res.data.fileName}" cargado (${res.data.characters} caracteres).</span>`;
+      }
+    } catch (error) {
+      docStatus.innerHTML = `<span class="text-danger">${error.message}</span>`;
+      showAlert(error.message, 'danger', pubAlert);
+    } finally {
+      e.target.value = '';
+    }
   };
-  reader.readAsText(file, 'UTF-8');
+  reader.readAsDataURL(file);
 });
 
 document.getElementById('myPublicationForm').addEventListener('submit', async (e) => {
@@ -1888,6 +1964,7 @@ document.getElementById('myPublicationForm').addEventListener('submit', async (e
     dias_alquiler: Number(document.getElementById('pubDiasAlquiler').value) || 15,
     stock_fisico: Number(document.getElementById('pubStock').value) || 0,
     portada_url: document.getElementById('pubPortadaUrl').value.trim() || null,
+    archivo_digital_url: document.getElementById('pubArchivoUrl').value.trim() || null,
     sinopsis: document.getElementById('pubSinopsis').value,
     contenido_digital: document.getElementById('pubContenidoDigital').value
   };

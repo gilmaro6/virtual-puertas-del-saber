@@ -34,10 +34,10 @@ app.use(
   })
 );
 
-// Registro de peticiones HTTP y parseo de cuerpo (4mb para carga de portadas)
+// Registro de peticiones HTTP y parseo de cuerpo (20mb para portadas y documentos PDF/Word)
 app.use(morgan('combined', { stream: morganStream }));
-app.use(express.json({ limit: '4mb' }));
-app.use(express.urlencoded({ extended: true, limit: '4mb' }));
+app.use(express.json({ limit: '20mb' }));
+app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
 // Carpeta de imagenes subidas localmente
 const uploadsDir = path.resolve(__dirname, '../uploads');

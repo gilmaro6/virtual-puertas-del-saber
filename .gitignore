@@ -15,6 +15,7 @@ pnpm-debug.log*
 mysql_data/
 backend/database/backup_*.sql
 backend/uploads/
+backend/storage/
 
 # Archivos del Sistema Operativo
 .DS_Store

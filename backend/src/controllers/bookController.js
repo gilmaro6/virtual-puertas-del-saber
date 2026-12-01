@@ -265,6 +265,24 @@ async function uploadCover(req, res, next) {
   }
 }
 
+async function extractDocument(req, res, next) {
+  try {
+    const result = await bookService.extractDocumentContent(req.body, req.user.id, req.ip);
+    res.status(200).json({ status: 'ok', message: 'Contenido extraido de forma segura para el Visor', data: result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function uploadDocument(req, res, next) {
+  try {
+    const result = await bookService.saveUploadedDocument(req.body, req.user.id, req.ip);
+    res.status(201).json({ status: 'ok', message: 'Documento protegido cargado correctamente', data: result });
+  } catch (error) {
+    next(error);
+  }
+}
+
 async function reviewBookApproval(req, res, next) {
   try {
     const book = await bookService.reviewBookApproval(req.params.id, req.body, req.user.id, req.ip);
@@ -333,6 +351,8 @@ module.exports = {
   getMyFavorites,
   toggleFavorite,
   uploadCover,
+  uploadDocument,
+  extractDocument,
   createCategory,
   updateCategory,
   deleteCategory,

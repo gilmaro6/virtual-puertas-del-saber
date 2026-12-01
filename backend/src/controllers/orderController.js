@@ -126,6 +126,31 @@ async function getBookForReader(req, res, next) {
   }
 }
 
+async function getBookProtectedDocument(req, res, next) {
+  try {
+    const result = await orderService.getBookProtectedDocument(req.params.bookId, req.user);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    if (result.mode === 'PDF') {
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'inline');
+      return res.status(200).send(result.buffer);
+    }
+
+    return res.status(200).json({
+      status: 'ok',
+      data: {
+        mode: result.mode,
+        html: result.html
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 async function saveReadingProgress(req, res, next) {
   try {
     const data = await orderService.saveReadingProgress(req.params.bookId, req.user.id, req.body);
@@ -150,6 +175,7 @@ module.exports = {
   getMyRentals,
   getMyLibrary,
   getBookForReader,
+  getBookProtectedDocument,
   saveReadingProgress,
   logReaderSecurityEvent,
   getOrderById,

@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { requirePermission } = require('../src/middlewares/authMiddleware');
+const { extractDocumentContent, saveUploadedDocument } = require('../src/services/bookService');
 const { validatePaymentDetails } = require('../src/services/orderService');
 const { generateCaptcha } = require('../src/services/authService');
 const { calculateCouponDiscount } = require('../src/services/couponService');
@@ -203,11 +204,38 @@ test('validateBookPayload rechaza proveedor_id invalido y acepta proveedor_id en
   assert.equal(errValid, undefined);
 });
 
+test('extractDocumentContent extrae texto de archivo TXT y rechaza formatos .doc no soportados', async () => {
+  const sampleText = 'Capitulo 1\nContenido de prueba para lectura protegida en Danzara.';
+  const dataUrl = `data:text/plain;base64,${Buffer.from(sampleText, 'utf8').toString('base64')}`;
+  const res = await extractDocumentContent({ dataUrl, fileName: 'libro-prueba.txt' }, null, '127.0.0.1');
+  assert.equal(res.extension, '.txt');
+  assert.ok(res.text.includes('Contenido de prueba'));
+
+  await assert.rejects(
+    () => extractDocumentContent({ dataUrl, fileName: 'antiguo.doc' }, null, '127.0.0.1'),
+    (err) => err.statusCode === 400
+  );
+});
+
+test('saveUploadedDocument rechaza formatos distintos a PDF y DOCX', async () => {
+  const txtUrl = `data:text/plain;base64,${Buffer.from('hola', 'utf8').toString('base64')}`;
+  await assert.rejects(
+    () => saveUploadedDocument({ dataUrl: txtUrl, fileName: 'nota.txt' }, null, '127.0.0.1'),
+    (err) => err.statusCode === 400
+  );
+  await assert.rejects(
+    () => saveUploadedDocument({ dataUrl: txtUrl, fileName: 'libro.doc' }, null, '127.0.0.1'),
+    (err) => err.statusCode === 400
+  );
+});
+
 test('openApiSpec define version 3.0.3 y documenta endpoints principales', () => {
   assert.equal(openApiSpec.openapi, '3.0.3');
   assert.ok(openApiSpec.paths['/books']);
   assert.ok(openApiSpec.paths['/books/suppliers']);
   assert.ok(openApiSpec.paths['/books/admin/list']);
+  assert.ok(openApiSpec.paths['/books/upload-document']);
+  assert.ok(openApiSpec.paths['/books/extract-document']);
   assert.ok(openApiSpec.paths['/books/{id}/approval']);
   assert.ok(openApiSpec.paths['/orders']);
   assert.ok(openApiSpec.paths['/coupons/validate']);

@@ -776,6 +776,84 @@ document.getElementById('bookPortadaFile').addEventListener('change', (e) => {
   reader.readAsDataURL(file);
 });
 
+function updateBookDocBadge(docRef, labelText = null) {
+  const hiddenInput = document.getElementById('bookArchivoUrl');
+  const box = document.getElementById('bookDocBadgeBox');
+  const label = document.getElementById('bookDocBadgeLabel');
+  if (hiddenInput) hiddenInput.value = docRef || '';
+  if (!box || !label) return;
+  if (docRef) {
+    const extLabel = docRef.toLowerCase().endsWith('.pdf') ? 'PDF' : docRef.toLowerCase().endsWith('.docx') ? 'Word (.docx)' : 'Documento';
+    label.innerHTML = `<i class="bi bi-shield-lock-fill"></i> ${labelText || `${extLabel} protegido adjunto en servidor (sin descarga)`}`;
+    box.classList.remove('d-none');
+    box.classList.add('d-flex');
+  } else {
+    label.innerHTML = '';
+    box.classList.add('d-none');
+    box.classList.remove('d-flex');
+  }
+}
+
+const bookDocRemoveBtn = document.getElementById('bookDocRemoveBtn');
+if (bookDocRemoveBtn) {
+  bookDocRemoveBtn.addEventListener('click', () => {
+    updateBookDocBadge(null);
+    document.getElementById('bookDocUploadStatus').textContent = 'Documento retirado. Sube un nuevo PDF/Word o usa texto opcional.';
+  });
+}
+
+document.getElementById('bookDocFileInput').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+
+  const statusEl = document.getElementById('bookDocUploadStatus');
+  const ext = file.name.includes('.') ? '.' + file.name.split('.').pop().toLowerCase() : '';
+
+  if (ext === '.doc') {
+    statusEl.innerHTML = '<span class="text-danger">El formato .doc antiguo no esta soportado. Guardalo como .docx o .pdf.</span>';
+    e.target.value = '';
+    return;
+  }
+  if (!['.pdf', '.docx', '.txt', '.md'].includes(ext)) {
+    statusEl.innerHTML = '<span class="text-danger">Solo se permiten archivos .pdf, .docx, .txt o .md.</span>';
+    e.target.value = '';
+    return;
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    statusEl.innerHTML = '<span class="text-danger">El documento supera el limite de 15 MB.</span>';
+    e.target.value = '';
+    return;
+  }
+
+  statusEl.innerHTML = `<span class="text-primary"><i class="bi bi-hourglass-split"></i> Subiendo "${file.name}" al almacenamiento protegido...</span>`;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      if (ext === '.pdf' || ext === '.docx') {
+        const res = await apiRequest('/books/upload-document', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl: reader.result, fileName: file.name })
+        });
+        const pagesLabel = res.data.pages ? ` · ${res.data.pages} pagina(s)` : '';
+        updateBookDocBadge(res.data.docRef, `"${res.data.fileName}"${pagesLabel} — Listo para Visor Seguro`);
+        statusEl.innerHTML = `<span class="text-success"><i class="bi bi-check-circle"></i> "${res.data.fileName}" cargado sin enlace de descarga.</span>`;
+      } else {
+        const res = await apiRequest('/books/extract-document', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl: reader.result, fileName: file.name })
+        });
+        document.getElementById('bookContenidoDigital').value = res.data.text;
+        statusEl.innerHTML = `<span class="text-success"><i class="bi bi-check-circle"></i> Texto "${res.data.fileName}" cargado (${res.data.characters} caracteres).</span>`;
+      }
+    } catch (error) {
+      statusEl.innerHTML = `<span class="text-danger">${error.message}</span>`;
+    } finally {
+      e.target.value = '';
+    }
+  };
+  reader.readAsDataURL(file);
+});
+
 function prepareNewBook() {
   document.getElementById('bookModalTitle').textContent = 'Registrar Libro';
   document.getElementById('bookForm').reset();
@@ -786,6 +864,11 @@ function prepareNewBook() {
   document.getElementById('bookDiasAlquiler').value = 15;
   document.getElementById('bookPortadaFile').value = '';
   document.getElementById('coverUploadStatus').textContent = 'Formatos permitidos: JPG, PNG o WEBP (max. 2 MB).';
+  const docStatus = document.getElementById('bookDocUploadStatus');
+  if (docStatus) {
+    docStatus.textContent = 'Admite PDF (.pdf) o Word (.docx) de hasta 15 MB. Se almacena protegido sin descarga directa.';
+  }
+  updateBookDocBadge(null);
   updateCoverPreview('');
 }
 
@@ -810,6 +893,11 @@ async function editBook(id) {
   document.getElementById('bookPortadaUrl').value = b.portada_url || '';
   document.getElementById('bookSinopsis').value = b.sinopsis || '';
   document.getElementById('bookContenidoDigital').value = b.contenido_digital || '';
+  updateBookDocBadge(b.archivo_digital_url || null);
+  const docStatus = document.getElementById('bookDocUploadStatus');
+  if (docStatus) {
+    docStatus.textContent = 'Admite PDF (.pdf) o Word (.docx) de hasta 15 MB. Se almacena protegido sin descarga directa.';
+  }
   updateCoverPreview(b.portada_url || '');
   new bootstrap.Modal(document.getElementById('bookModal')).show();
 }
@@ -850,6 +938,7 @@ document.getElementById('bookForm').addEventListener('submit', async (e) => {
     stock_fisico: Number(document.getElementById('bookStock').value),
     dias_alquiler: Number(document.getElementById('bookDiasAlquiler').value) || 15,
     portada_url: document.getElementById('bookPortadaUrl').value.trim() || null,
+    archivo_digital_url: document.getElementById('bookArchivoUrl').value.trim() || null,
     sinopsis: document.getElementById('bookSinopsis').value,
     contenido_digital: document.getElementById('bookContenidoDigital').value
   };
@@ -1067,6 +1156,7 @@ function openEditUser(userId) {
   const user = cachedUsers.find((u) => u.id === userId);
   if (!user) return;
   document.getElementById('editUserId').value = user.id;
+  document.getElementById('editUserEmail').value = user.email || '';
   document.getElementById('editUserNombre').value = user.nombre;
   document.getElementById('editUserApellido').value = user.apellido;
   document.getElementById('editUserTelefono').value = user.telefono || '';
@@ -1083,6 +1173,7 @@ document.getElementById('userEditForm').addEventListener('submit', async (e) => 
     await apiRequest(`/users/${id}`, {
       method: 'PUT',
       body: JSON.stringify({
+        email: document.getElementById('editUserEmail').value.trim(),
         nombre: document.getElementById('editUserNombre').value,
         apellido: document.getElementById('editUserApellido').value,
         telefono: document.getElementById('editUserTelefono').value,

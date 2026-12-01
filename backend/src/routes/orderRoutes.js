@@ -13,6 +13,7 @@ router.get('/my', orderController.getMyOrders);
 router.get('/rentals/my', orderController.getMyRentals);
 router.get('/library/my', requirePermission('LEER_LIBROS_DIGITALES'), orderController.getMyLibrary);
 router.get('/reader/:bookId', requirePermission('LEER_LIBROS_DIGITALES', 'CATALOGO_EDITAR', 'CATALOGO_APROBAR', 'PUBLICAR_LIBROS_PROPIOS'), orderController.getBookForReader);
+router.get('/reader/:bookId/document', requirePermission('LEER_LIBROS_DIGITALES', 'CATALOGO_EDITAR', 'CATALOGO_APROBAR', 'PUBLICAR_LIBROS_PROPIOS'), orderController.getBookProtectedDocument);
 router.put('/reader/:bookId/progress', requirePermission('LEER_LIBROS_DIGITALES', 'CATALOGO_EDITAR', 'CATALOGO_APROBAR', 'PUBLICAR_LIBROS_PROPIOS'), orderController.saveReadingProgress);
 router.post('/reader/:bookId/security-event', orderController.logReaderSecurityEvent);
 

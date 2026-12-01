@@ -572,7 +572,16 @@ SELECT
   l.stock_minimo,
   l.portada_url,
   l.dias_alquiler,
-  (l.contenido_digital IS NOT NULL AND CHAR_LENGTH(l.contenido_digital) > 0) AS tiene_contenido_digital,
+  (
+    (l.contenido_digital IS NOT NULL AND CHAR_LENGTH(l.contenido_digital) > 0)
+    OR (l.archivo_digital_url IS NOT NULL AND CHAR_LENGTH(l.archivo_digital_url) > 0)
+  ) AS tiene_contenido_digital,
+  CASE
+    WHEN l.archivo_digital_url LIKE 'private://documents/%.pdf' THEN 'PDF'
+    WHEN l.archivo_digital_url LIKE 'private://documents/%.docx' THEN 'DOCX'
+    WHEN l.contenido_digital IS NOT NULL AND CHAR_LENGTH(l.contenido_digital) > 0 THEN 'TEXT'
+    ELSE NULL
+  END AS tipo_documento_digital,
   l.publicado_por,
   CASE WHEN l.publicado_por IS NULL THEN 'Libreria Danzara' ELSE CONCAT(u.nombre, ' ', u.apellido) END AS publicador_nombre,
   l.proveedor_id,

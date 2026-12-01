@@ -47,13 +47,28 @@ async function updateUser(userId, data, adminId, ipOrigen) {
   }
 
   const resetAttempts = nextEstado === 'ACTIVO' ? 0 : current.intentos_fallidos;
+  let nextEmail = current.email;
+  if (data.email !== undefined && String(data.email).trim()) {
+    const cleanEmail = String(data.email).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new AppError('El correo electronico ingresado no es valido', 400);
+    }
+    if (cleanEmail !== current.email) {
+      const [dup] = await pool.query('SELECT id FROM usuarios WHERE email = ? AND id != ?', [cleanEmail, userId]);
+      if (dup.length > 0) {
+        throw new AppError('Ya existe otro usuario registrado con ese correo electronico', 409);
+      }
+      nextEmail = cleanEmail;
+    }
+  }
 
   await pool.query(
     `UPDATE usuarios
-     SET nombre = ?, apellido = ?, telefono = ?, documento_identidad = ?,
+     SET email = ?, nombre = ?, apellido = ?, telefono = ?, documento_identidad = ?,
          rol = ?, rol_id = ?, estado = ?, intentos_fallidos = ?
      WHERE id = ?`,
     [
+      nextEmail,
       data.nombre !== undefined ? data.nombre.trim() : current.nombre,
       data.apellido !== undefined ? data.apellido.trim() : current.apellido,
       data.telefono !== undefined ? (data.telefono ? data.telefono.trim() : null) : current.telefono,
@@ -76,7 +91,7 @@ async function updateUser(userId, data, adminId, ipOrigen) {
       await pool.query(
         `INSERT IGNORE INTO proveedores (nombre_razon_social, nit_documento, tipo_proveedor, usuario_id, contacto_nombre, telefono, email, activo, creado_por)
          VALUES (?, ?, 'USUARIO_PROVEEDOR', ?, ?, ?, ?, 1, ?)`,
-        [fullName, doc, userId, fullName, current.telefono, current.email, adminId]
+        [fullName, doc, userId, fullName, current.telefono, nextEmail, adminId]
       );
     }
   }

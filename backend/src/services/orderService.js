@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 const { pool } = require('../config/database');
 const AppError = require('../utils/appError');
@@ -857,10 +859,12 @@ async function getOrderInvoice(orderId, userOrId) {
 }
 
 async function getMyLibrary(usuarioId) {
+  const hasDocExpr = '((l.contenido_digital IS NOT NULL AND CHAR_LENGTH(l.contenido_digital) > 0) OR (l.archivo_digital_url IS NOT NULL AND CHAR_LENGTH(l.archivo_digital_url) > 0))';
+
   const [purchased] = await pool.query(
     `SELECT DISTINCT l.id AS libro_id, l.titulo, l.portada_url, a.nombre AS autor_nombre,
             'COMPRA' AS tipo_acceso, NULL AS fecha_vencimiento, 'ACTIVO' AS estado_acceso,
-            (l.contenido_digital IS NOT NULL AND CHAR_LENGTH(l.contenido_digital) > 0) AS tiene_contenido_digital,
+            ${hasDocExpr} AS tiene_contenido_digital,
             COALESCE(pl.porcentaje, 0) AS progreso_porcentaje,
             COALESCE(pl.capitulo_actual, 0) AS capitulo_actual
      FROM detalle_pedidos dp
@@ -876,7 +880,7 @@ async function getMyLibrary(usuarioId) {
     `SELECT pa.libro_id, l.titulo, l.portada_url, a.nombre AS autor_nombre,
             'ALQUILER' AS tipo_acceso, pa.fecha_vencimiento,
             CASE WHEN pa.fecha_vencimiento >= NOW() AND pa.estado = 'ACTIVO' THEN 'ACTIVO' ELSE 'VENCIDO' END AS estado_acceso,
-            (l.contenido_digital IS NOT NULL AND CHAR_LENGTH(l.contenido_digital) > 0) AS tiene_contenido_digital,
+            ${hasDocExpr} AS tiene_contenido_digital,
             COALESCE(pl.porcentaje, 0) AS progreso_porcentaje,
             COALESCE(pl.capitulo_actual, 0) AS capitulo_actual
      FROM prestamos_alquileres pa
@@ -891,7 +895,7 @@ async function getMyLibrary(usuarioId) {
   const [ownBooks] = await pool.query(
     `SELECT l.id AS libro_id, l.titulo, l.portada_url, a.nombre AS autor_nombre,
             'PROPIO' AS tipo_acceso, NULL AS fecha_vencimiento, 'ACTIVO' AS estado_acceso,
-            (l.contenido_digital IS NOT NULL AND CHAR_LENGTH(l.contenido_digital) > 0) AS tiene_contenido_digital,
+            ${hasDocExpr} AS tiene_contenido_digital,
             COALESCE(pl.porcentaje, 0) AS progreso_porcentaje,
             COALESCE(pl.capitulo_actual, 0) AS capitulo_actual
      FROM libros l
@@ -905,9 +909,17 @@ async function getMyLibrary(usuarioId) {
   return [...ownBooks, ...purchased, ...rented];
 }
 
-async function getBookForReader(bookId, user, ipOrigen) {
+function detectBookDocumentMode(book) {
+  const ref = String(book.archivo_digital_url || '').trim().toLowerCase();
+  if (ref.startsWith('private://documents/') && ref.endsWith('.pdf')) return 'PDF';
+  if (ref.startsWith('private://documents/') && ref.endsWith('.docx')) return 'DOCX';
+  if (book.contenido_digital && String(book.contenido_digital).trim()) return 'TEXT';
+  return null;
+}
+
+async function authorizeBookReaderAccess(bookId, user) {
   const [books] = await pool.query(
-    `SELECT l.id, l.titulo, l.isbn, l.contenido_digital, l.portada_url,
+    `SELECT l.id, l.titulo, l.isbn, l.archivo_digital_url, l.contenido_digital, l.portada_url,
             l.publicado_por, l.modalidad_oferta, l.estado_aprobacion,
             a.nombre AS autor_nombre, e.nombre AS editorial_nombre,
             CASE WHEN l.publicado_por IS NULL THEN 'Libreria Danzara' ELSE CONCAT(pub.nombre, ' ', pub.apellido) END AS publicador_nombre
@@ -924,8 +936,9 @@ async function getBookForReader(bookId, user, ipOrigen) {
   }
 
   const book = books[0];
-  if (!book.contenido_digital) {
-    throw new AppError('Este libro aun no tiene contenido digital parametrizado para lectura en pantalla', 404);
+  const documentMode = detectBookDocumentMode(book);
+  if (!documentMode) {
+    throw new AppError('Este libro aun no tiene un documento PDF/Word ni contenido digital cargado para el visor', 404);
   }
 
   const userPerms = user.permisos || [];
@@ -974,12 +987,18 @@ async function getBookForReader(bookId, user, ipOrigen) {
     throw new AppError('No tienes una compra o alquiler vigente para leer este libro', 403);
   }
 
+  return { book, documentMode, accessType, expiresAt };
+}
+
+async function getBookForReader(bookId, user, ipOrigen) {
+  const { book, documentMode, accessType, expiresAt } = await authorizeBookReaderAccess(bookId, user);
+
   await logAudit({
     usuarioId: user.id,
     accion: 'LECTURA_LIBRO_DIGITAL',
     entidad: 'libros',
     entidadId: bookId,
-    detalle: { titulo: book.titulo, tipo_acceso: accessType },
+    detalle: { titulo: book.titulo, tipo_acceso: accessType, modo_documento: documentMode },
     ipOrigen
   });
 
@@ -1003,8 +1022,14 @@ async function getBookForReader(bookId, user, ipOrigen) {
         actualizado_en: null
       };
 
+  const { archivo_digital_url, ...safeBook } = book;
+
   return {
-    libro: book,
+    libro: {
+      ...safeBook,
+      document_mode: documentMode,
+      contenido_digital: documentMode === 'TEXT' ? book.contenido_digital : null
+    },
     acceso: { tipo: accessType, fecha_vencimiento: expiresAt },
     lector: {
       nombre: `${user.nombre} ${user.apellido}`.trim(),
@@ -1012,6 +1037,35 @@ async function getBookForReader(bookId, user, ipOrigen) {
     },
     progreso
   };
+}
+
+async function getBookProtectedDocument(bookId, user) {
+  const { book, documentMode } = await authorizeBookReaderAccess(bookId, user);
+  if (documentMode !== 'PDF' && documentMode !== 'DOCX') {
+    throw new AppError('Este libro no tiene un archivo PDF o Word asociado', 404);
+  }
+
+  const fileName = String(book.archivo_digital_url).replace('private://documents/', '');
+  const docsRoot = path.resolve(__dirname, '../../storage/documents');
+  const fullPath = path.resolve(docsRoot, fileName);
+
+  if (!fullPath.startsWith(docsRoot + path.sep) || !fs.existsSync(fullPath)) {
+    throw new AppError('El documento protegido no se encuentra disponible en almacenamiento', 404);
+  }
+
+  const buffer = fs.readFileSync(fullPath);
+
+  if (documentMode === 'PDF') {
+    return { mode: 'PDF', buffer };
+  }
+
+  const mammoth = require('mammoth');
+  const result = await mammoth.convertToHtml({ buffer });
+  const sanitizedHtml = String(result.value || '')
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+    .replace(/\son\w+\s*=\s*(['"]).*?\1/gi, '');
+
+  return { mode: 'DOCX', html: sanitizedHtml };
 }
 
 async function saveReadingProgress(bookId, usuarioId, { capitulo_actual = 0, porcentaje = 0, tema = 'DIA', tamano_fuente = 17 }) {
@@ -1063,6 +1117,7 @@ module.exports = {
   getMyRentals,
   getMyLibrary,
   getBookForReader,
+  getBookProtectedDocument,
   saveReadingProgress,
   logReaderSecurityEvent,
   getOrderById,

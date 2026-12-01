@@ -875,14 +875,23 @@
                         <textarea class="form-control form-control-sm" id="pubSinopsis" rows="2" placeholder="Describe de que trata tu libro..."></textarea>
                       </div>
                       <div class="col-12">
-                        <div class="d-flex justify-content-between align-items-center mb-1">
-                          <label class="form-label small fw-semibold mb-0">Contenido Digital Protegido (para el Visor Seguro)</label>
+                        <input type="hidden" id="pubArchivoUrl">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-1 mb-1">
+                          <label class="form-label small fw-semibold mb-0">Documento del Libro (PDF / Word para Visor Protegido)</label>
                           <label class="btn btn-outline-primary btn-sm py-0 px-2" style="cursor: pointer;">
-                            <i class="bi bi-file-earmark-text"></i> Cargar .txt/.md
-                            <input type="file" id="pubTextFileInput" accept=".txt,.md,text/plain" class="d-none">
+                            <i class="bi bi-file-earmark-arrow-up"></i> Subir PDF o Word (.docx)
+                            <input type="file" id="pubTextFileInput" accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" class="d-none">
                           </label>
                         </div>
-                        <textarea class="form-control form-control-sm" id="pubContenidoDigital" rows="5" placeholder="Escribe o pega aqui el contenido (puedes dividir con 'Capitulo 1...', 'Capitulo 2...'). Nunca sera descargable."></textarea>
+                        <div class="form-text small mb-1" id="pubDocStatus">Sube el archivo PDF (.pdf) o Word (.docx) de hasta 15 MB. Se almacena protegido y se visualiza sin descarga ni capturas.</div>
+                        <div class="alert alert-success py-1 px-2 small d-none justify-content-between align-items-center mb-2" id="pubDocBadgeBox">
+                          <span id="pubDocBadgeLabel"></span>
+                          <button type="button" class="btn btn-link btn-sm text-danger p-0 text-decoration-none" id="pubDocRemoveBtn">Quitar</button>
+                        </div>
+                        <details class="mt-1">
+                          <summary class="small text-muted" style="cursor: pointer;">Opcional: escribir o pegar contenido en texto (.txt/.md)</summary>
+                          <textarea class="form-control form-control-sm mt-1" id="pubContenidoDigital" rows="4" placeholder="Solo necesario si no adjuntas archivo PDF/Word."></textarea>
+                        </details>
                       </div>
                     </div>
                     <button type="submit" class="btn btn-pds w-100 mt-3 fw-semibold" id="pubSubmitBtn">
@@ -940,7 +949,7 @@
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-  <script src="js/api.js?v=16"></script>
-  <script src="js/app.js?v=16"></script>
+  <script src="js/api.js?v=21"></script>
+  <script src="js/app.js?v=21"></script>
 </body>
 </html>

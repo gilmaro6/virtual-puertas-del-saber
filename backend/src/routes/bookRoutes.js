@@ -61,8 +61,10 @@ router.post('/formats', verifyToken, requirePermission('PARAMETRIZACION_GESTIONA
 router.put('/formats/:id', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.updateFormat);
 router.delete('/formats/:id', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.deleteFormat);
 
-// Administracion de libros y carga de portadas
+// Administracion de libros, carga privada de documentos y portadas
 router.post('/upload-cover', verifyToken, requirePermission('CATALOGO_CREAR', 'CATALOGO_EDITAR', 'PUBLICAR_LIBROS_PROPIOS'), bookController.uploadCover);
+router.post('/upload-document', verifyToken, requirePermission('CATALOGO_CREAR', 'CATALOGO_EDITAR', 'PUBLICAR_LIBROS_PROPIOS'), bookController.uploadDocument);
+router.post('/extract-document', verifyToken, requirePermission('CATALOGO_CREAR', 'CATALOGO_EDITAR', 'PUBLICAR_LIBROS_PROPIOS'), bookController.extractDocument);
 router.post('/', verifyToken, requirePermission('CATALOGO_CREAR'), validateBookPayload, bookController.createBook);
 router.put('/:id', verifyToken, requirePermission('CATALOGO_EDITAR'), validateBookPayload, bookController.updateBook);
 router.delete('/:id', verifyToken, requirePermission('CATALOGO_ELIMINAR'), bookController.deleteBook);

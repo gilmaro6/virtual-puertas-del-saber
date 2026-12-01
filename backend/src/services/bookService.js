@@ -5,6 +5,15 @@ const { pool } = require('../config/database');
 const AppError = require('../utils/appError');
 const { logAudit } = require('./auditService');
 
+function sanitizePrivateDocRef(value) {
+  if (!value) return null;
+  const trimmed = String(value).trim();
+  if (!/^private:\/\/documents\/[0-9a-f-]{36}\.(pdf|docx)$/i.test(trimmed)) {
+    throw new AppError('Referencia de documento protegido invalida. Carga el archivo desde el boton seguro.', 400);
+  }
+  return trimmed;
+}
+
 function buildSlug(text) {
   return text
     .trim()
@@ -219,8 +228,9 @@ async function createBook(data, usuarioId, ipOrigen) {
   if ((safeModalidad === 'VENTA' || safeModalidad === 'VENTA_ALQUILER') && (Number.isNaN(finalVenta) || finalVenta < 0)) {
     throw new AppError('El precio de venta es obligatorio', 400);
   }
-  if (safeModalidad === 'COMPARTIDO' && (!contenido_digital || !String(contenido_digital).trim())) {
-    throw new AppError('Para compartir un libro gratis debes ingresar el contenido digital protegido', 400);
+  const safeArchivoUrl = sanitizePrivateDocRef(archivo_digital_url);
+  if (safeModalidad === 'COMPARTIDO' && !safeArchivoUrl && (!contenido_digital || !String(contenido_digital).trim())) {
+    throw new AppError('Para compartir un libro gratis debes cargar un archivo PDF/Word o ingresar el contenido digital protegido', 400);
   }
 
   const [formats] = await pool.query('SELECT id, requiere_stock FROM formatos WHERE id = ?', [formato_id]);
@@ -266,7 +276,7 @@ async function createBook(data, usuarioId, ipOrigen) {
         stockNum,
         Number(stock_minimo) || 0,
         portada_url,
-        archivo_digital_url,
+        safeArchivoUrl,
         contenido_digital || null,
         Math.max(Number(dias_alquiler) || 15, 1),
         categoria_id ? Number(categoria_id) : null,
@@ -411,7 +421,7 @@ async function updateBook(id, data, usuarioId, ipOrigen) {
         nextStock,
         data.stock_minimo !== undefined ? Number(data.stock_minimo) : current.stock_minimo,
         data.portada_url !== undefined ? data.portada_url : current.portada_url,
-        data.archivo_digital_url !== undefined ? data.archivo_digital_url : current.archivo_digital_url,
+        data.archivo_digital_url !== undefined ? sanitizePrivateDocRef(data.archivo_digital_url) : current.archivo_digital_url,
         data.contenido_digital !== undefined ? data.contenido_digital : current.contenido_digital,
         data.dias_alquiler !== undefined ? Math.max(Number(data.dias_alquiler) || 15, 1) : current.dias_alquiler,
         data.categoria_id !== undefined ? (data.categoria_id ? Number(data.categoria_id) : null) : current.categoria_id,
@@ -745,6 +755,189 @@ async function saveUploadedCover({ dataUrl }, usuarioId, ipOrigen) {
   return { url: publicUrl };
 }
 
+async function extractDocumentContent({ dataUrl, fileName = '' }, usuarioId, ipOrigen) {
+  if (!dataUrl || typeof dataUrl !== 'string') {
+    throw new AppError('Debes seleccionar un archivo PDF, Word (.docx) o texto (.txt/.md)', 400);
+  }
+
+  const ext = path.extname(String(fileName || '')).toLowerCase();
+  if (ext === '.doc') {
+    throw new AppError(
+      'El formato Word antiguo (.doc) no esta soportado. Guardalo como .docx o .pdf y vuelve a cargarlo.',
+      400
+    );
+  }
+
+  const allowedExts = ['.pdf', '.docx', '.txt', '.md'];
+  if (!allowedExts.includes(ext)) {
+    throw new AppError('Formato no permitido. Usa archivos PDF (.pdf), Word (.docx) o texto (.txt/.md).', 400);
+  }
+
+  const match = dataUrl.match(/^data:[^;]*;base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match) {
+    throw new AppError('El archivo cargado no tiene una codificacion Base64 valida', 400);
+  }
+
+  const buffer = Buffer.from(match[1].replace(/\s+/g, ''), 'base64');
+  if (buffer.length === 0) {
+    throw new AppError('El archivo seleccionado esta vacio', 400);
+  }
+  if (buffer.length > 12 * 1024 * 1024) {
+    throw new AppError('El documento supera el tamano maximo permitido de 12 MB', 400);
+  }
+
+  let extractedText = '';
+  let pagesCount = null;
+
+  if (ext === '.pdf') {
+    const pdfParse = require('pdf-parse');
+    try {
+      const parsed = await pdfParse(buffer);
+      extractedText = parsed && parsed.text ? parsed.text : '';
+      pagesCount = parsed && parsed.numpages ? parsed.numpages : null;
+    } catch (err) {
+      throw new AppError(
+        'No se pudo procesar el archivo PDF. Verifica que no este danado ni protegido con contrasena.',
+        400
+      );
+    }
+  } else if (ext === '.docx') {
+    const mammoth = require('mammoth');
+    try {
+      const result = await mammoth.extractRawText({ buffer });
+      extractedText = result && result.value ? result.value : '';
+    } catch (err) {
+      throw new AppError(
+        'No se pudo leer el archivo Word (.docx). Verifica que sea un documento .docx valido.',
+        400
+      );
+    }
+  } else {
+    extractedText = buffer.toString('utf8');
+  }
+
+  const cleanText = String(extractedText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\u0000/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  if (cleanText.length < 10) {
+    throw new AppError(
+      ext === '.pdf'
+        ? 'No se detecto texto legible en el PDF (puede ser un documento escaneado como imagen). Exportalo como PDF con texto seleccionable o Word (.docx).'
+        : 'El archivo no contiene suficiente texto legible para mostrar en el Visor Seguro.',
+      400
+    );
+  }
+
+  if (usuarioId) {
+    await logAudit({
+      usuarioId,
+      accion: 'EXTRAER_DOCUMENTO_LIBRO',
+      entidad: 'libros',
+      detalle: { fileName: path.basename(fileName), ext, bytes: buffer.length, characters: cleanText.length, pages: pagesCount },
+      ipOrigen
+    });
+  }
+
+  return {
+    text: cleanText,
+    fileName: path.basename(fileName),
+    extension: ext,
+    characters: cleanText.length,
+    pages: pagesCount
+  };
+}
+
+async function saveUploadedDocument({ dataUrl, fileName = '' }, usuarioId, ipOrigen) {
+  if (!dataUrl || typeof dataUrl !== 'string') {
+    throw new AppError('Debes seleccionar un archivo PDF (.pdf) o Word (.docx)', 400);
+  }
+
+  const ext = path.extname(String(fileName || '')).toLowerCase();
+  if (ext === '.doc') {
+    throw new AppError(
+      'El formato Word antiguo (.doc) no esta soportado. Guardalo como .docx o .pdf y vuelve a subirlo.',
+      400
+    );
+  }
+  if (!['.pdf', '.docx'].includes(ext)) {
+    throw new AppError('Formato no permitido para visor documental. Usa PDF (.pdf) o Word (.docx).', 400);
+  }
+
+  const match = dataUrl.match(/^data:[^;]*;base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match) {
+    throw new AppError('El archivo cargado no tiene una codificacion Base64 valida', 400);
+  }
+
+  const buffer = Buffer.from(match[1].replace(/\s+/g, ''), 'base64');
+  if (buffer.length === 0) {
+    throw new AppError('El archivo seleccionado esta vacio', 400);
+  }
+  if (buffer.length > 15 * 1024 * 1024) {
+    throw new AppError('El documento supera el tamano maximo permitido de 15 MB', 400);
+  }
+
+  let pagesCount = null;
+  if (ext === '.pdf') {
+    if (buffer.subarray(0, 4).toString('ascii') !== '%PDF') {
+      throw new AppError('El archivo no corresponde a un documento PDF valido', 400);
+    }
+    try {
+      const pdfParse = require('pdf-parse');
+      const parsed = await pdfParse(buffer);
+      pagesCount = parsed && parsed.numpages ? parsed.numpages : null;
+    } catch {
+      pagesCount = null;
+    }
+  } else if (ext === '.docx') {
+    if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
+      throw new AppError('El archivo no corresponde a un documento Word (.docx) valido', 400);
+    }
+    try {
+      const mammoth = require('mammoth');
+      await mammoth.convertToHtml({ buffer });
+    } catch {
+      throw new AppError('No se pudo validar la estructura del documento Word (.docx)', 400);
+    }
+  }
+
+  const docsDir = path.resolve(__dirname, '../../storage/documents');
+  fs.mkdirSync(docsDir, { recursive: true });
+
+  const storedFileName = `${uuidv4()}${ext}`;
+  const fullPath = path.join(docsDir, storedFileName);
+  fs.writeFileSync(fullPath, buffer);
+
+  const docRef = `private://documents/${storedFileName}`;
+
+  if (usuarioId) {
+    await logAudit({
+      usuarioId,
+      accion: 'SUBIR_DOCUMENTO_PROTEGIDO',
+      entidad: 'libros',
+      detalle: {
+        original_name: path.basename(fileName),
+        doc_ref: docRef,
+        ext,
+        bytes: buffer.length,
+        pages: pagesCount
+      },
+      ipOrigen
+    });
+  }
+
+  return {
+    docRef,
+    fileName: path.basename(fileName),
+    extension: ext,
+    sizeBytes: buffer.length,
+    pages: pagesCount
+  };
+}
+
 async function listMyPublications(usuarioId) {
   const [rows] = await pool.query(
     `SELECT v.*,
@@ -789,7 +982,7 @@ async function ensureUserSupplier(usuarioId) {
   }
 
   const [users] = await pool.query(
-    'SELECT id, nombre, apellido, email, telefono, direccion FROM usuarios WHERE id = ?',
+    'SELECT id, nombre, apellido, email, telefono, direccion, documento_identidad FROM usuarios WHERE id = ?',
     [usuarioId]
   );
   if (users.length === 0) {
@@ -797,11 +990,12 @@ async function ensureUserSupplier(usuarioId) {
   }
   const u = users[0];
   const nombreRazon = `${u.nombre} ${u.apellido}`.trim();
+  const nitDoc = (u.documento_identidad && String(u.documento_identidad).trim()) || `PROV-${usuarioId.slice(0, 8).toUpperCase()}`;
 
   const [res] = await pool.query(
-    `INSERT INTO proveedores (tipo_proveedor, usuario_id, nombre_razon_social, email, telefono, direccion, activo)
-     VALUES ('USUARIO_PROVEEDOR', ?, ?, ?, ?, ?, 1)`,
-    [usuarioId, nombreRazon, u.email, u.telefono || null, u.direccion || null]
+    `INSERT INTO proveedores (tipo_proveedor, usuario_id, nombre_razon_social, nit_documento, contacto_nombre, email, telefono, direccion, activo, creado_por)
+     VALUES ('USUARIO_PROVEEDOR', ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+    [usuarioId, nombreRazon, nitDoc, nombreRazon, u.email, u.telefono || null, u.direccion || null, usuarioId]
   );
   const [created] = await pool.query('SELECT * FROM proveedores WHERE id = ?', [res.insertId]);
   return created[0];
@@ -850,18 +1044,23 @@ async function createSupplier(data, usuarioId, ipOrigen) {
     }
   }
 
+  const finalNit = nit_documento && String(nit_documento).trim()
+    ? String(nit_documento).trim()
+    : `PRV-${Date.now().toString().slice(-8)}`;
+
   const [res] = await pool.query(
-    `INSERT INTO proveedores (tipo_proveedor, usuario_id, nombre_razon_social, nit_documento, email, telefono, direccion, activo)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO proveedores (tipo_proveedor, usuario_id, nombre_razon_social, nit_documento, email, telefono, direccion, activo, creado_por)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       tipo_proveedor,
       cleanUserId,
       String(nombre_razon_social).trim(),
-      nit_documento ? String(nit_documento).trim() : null,
+      finalNit,
       email ? String(email).trim() : null,
       telefono ? String(telefono).trim() : null,
       direccion ? String(direccion).trim() : null,
-      activo === false || activo === 0 ? 0 : 1
+      activo === false || activo === 0 ? 0 : 1,
+      usuarioId
     ]
   );
 
@@ -1051,7 +1250,7 @@ async function createMyPublication(data, usuarioId, ipOrigen) {
       aprobado_por: null,
       estado_aprobacion: 'PENDIENTE_REVISION',
       documento_ingreso: autoDoc,
-      archivo_digital_url: null
+      archivo_digital_url: sanitizePrivateDocRef(data.archivo_digital_url)
     },
     usuarioId,
     ipOrigen
@@ -1059,14 +1258,18 @@ async function createMyPublication(data, usuarioId, ipOrigen) {
 }
 
 async function updateMyPublication(id, data, usuarioId, userPerms = [], ipOrigen) {
-  await getMyPublicationForEditor(id, usuarioId, userPerms);
+  const currentBook = await getMyPublicationForEditor(id, usuarioId, userPerms);
   const supplier = await ensureUserSupplier(usuarioId);
+  const nextArchivoUrl = data.archivo_digital_url !== undefined
+    ? sanitizePrivateDocRef(data.archivo_digital_url)
+    : currentBook.archivo_digital_url;
+
   return updateBook(
     id,
     {
       ...data,
       proveedor_id: supplier.id,
-      archivo_digital_url: null,
+      archivo_digital_url: nextArchivoUrl,
       estado_aprobacion: 'PENDIENTE_REVISION',
       aprobado_por: null,
       fecha_aprobacion: null,
@@ -1106,6 +1309,8 @@ module.exports = {
   getMyFavorites,
   toggleFavorite,
   saveUploadedCover,
+  saveUploadedDocument,
+  extractDocumentContent,
   createCategory,
   updateCategory,
   deleteCategory,

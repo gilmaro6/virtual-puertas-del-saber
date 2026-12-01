@@ -211,6 +211,22 @@ const openApiSpec = {
         responses: { 201: { description: 'Portada guardada en /uploads/covers' } }
       }
     },
+    '/books/upload-document': {
+      post: {
+        tags: ['Catalogo'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Subir archivo PDF (.pdf) o Word (.docx) protegido a almacenamiento privado (sin URL descargable)',
+        responses: { 201: { description: 'Documento guardado con referencia private://documents/...' }, 400: { description: 'Archivo o formato invalido' } }
+      }
+    },
+    '/books/extract-document': {
+      post: {
+        tags: ['Catalogo'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Extraer contenido de un libro en PDF (.pdf), Word (.docx) o texto (.txt/.md) para el Visor Seguro sin exponer descarga',
+        responses: { 200: { description: 'Contenido extraido para contenido_digital' }, 400: { description: 'Formato invalido o PDF sin texto seleccionable' } }
+      }
+    },
     '/books/my-publications': {
       get: {
         tags: ['Catalogo'],
