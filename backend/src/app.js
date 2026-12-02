@@ -21,6 +21,9 @@ const couponRoutes = require('./routes/couponRoutes');
 
 const app = express();
 
+// Confiar en proxy inverso (GitHub Codespaces / Nginx) para limitador de tasa e IP real
+app.set('trust proxy', 1);
+
 // Seguridad de cabeceras y CORS (permitir carga de imagenes de portadas desde otro puerto local)
 app.use(helmet({
   contentSecurityPolicy: false,

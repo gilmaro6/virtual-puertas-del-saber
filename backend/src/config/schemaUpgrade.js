@@ -1,0 +1,131 @@
+const fs = require('fs');
+const path = require('path');
+const { pool } = require('./database');
+
+async function columnExists(tableName, columnName) {
+  const [rows] = await pool.query(
+    `SELECT 1 FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+     LIMIT 1`,
+    [tableName, columnName]
+  );
+  return rows.length > 0;
+}
+
+async function ensureColumn(tableName, columnName, alterSql) {
+  const exists = await columnExists(tableName, columnName);
+  if (!exists) {
+    await pool.query(alterSql);
+  }
+}
+
+async function ensureDatabaseUpgrades() {
+  // 1. Tabla proveedores
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS proveedores (
+      id INT NOT NULL AUTO_INCREMENT,
+      nombre_razon_social VARCHAR(150) NOT NULL,
+      nit_documento VARCHAR(40) NOT NULL,
+      tipo_proveedor ENUM('EDITORIAL', 'DISTRIBUIDORA', 'USUARIO_PROVEEDOR') NOT NULL DEFAULT 'DISTRIBUIDORA',
+      usuario_id CHAR(36) NULL,
+      contacto_nombre VARCHAR(120) NULL,
+      telefono VARCHAR(30) NULL,
+      email VARCHAR(150) NULL,
+      direccion VARCHAR(200) NULL,
+      activo TINYINT(1) NOT NULL DEFAULT 1,
+      creado_por CHAR(36) NULL,
+      creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uk_proveedores_nit (nit_documento),
+      UNIQUE KEY uk_proveedores_usuario (usuario_id),
+      KEY idx_proveedores_tipo (tipo_proveedor)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  // 2. Columnas de trazabilidad y aprobacion editorial en libros
+  await ensureColumn('libros', 'publicado_por', 'ALTER TABLE libros ADD COLUMN publicado_por CHAR(36) NULL AFTER editorial_id');
+  await ensureColumn('libros', 'proveedor_id', 'ALTER TABLE libros ADD COLUMN proveedor_id INT NULL AFTER editorial_id');
+  await ensureColumn('libros', 'ingresado_por', 'ALTER TABLE libros ADD COLUMN ingresado_por CHAR(36) NULL AFTER publicado_por');
+  await ensureColumn('libros', 'aprobado_por', 'ALTER TABLE libros ADD COLUMN aprobado_por CHAR(36) NULL AFTER ingresado_por');
+  await ensureColumn('libros', 'fecha_aprobacion', 'ALTER TABLE libros ADD COLUMN fecha_aprobacion TIMESTAMP NULL DEFAULT NULL AFTER aprobado_por');
+  await ensureColumn(
+    'libros',
+    'estado_aprobacion',
+    "ALTER TABLE libros ADD COLUMN estado_aprobacion ENUM('PENDIENTE_REVISION', 'APROBADO', 'RECHAZADO') NOT NULL DEFAULT 'APROBADO' AFTER fecha_aprobacion"
+  );
+  await ensureColumn('libros', 'observacion_revision', 'ALTER TABLE libros ADD COLUMN observacion_revision VARCHAR(255) NULL AFTER estado_aprobacion');
+  await ensureColumn('libros', 'documento_ingreso', 'ALTER TABLE libros ADD COLUMN documento_ingreso VARCHAR(60) NULL AFTER observacion_revision');
+  await ensureColumn(
+    'libros',
+    'modalidad_oferta',
+    "ALTER TABLE libros ADD COLUMN modalidad_oferta ENUM('VENTA', 'ALQUILER', 'VENTA_ALQUILER', 'COMPARTIDO') NOT NULL DEFAULT 'VENTA_ALQUILER' AFTER documento_ingreso"
+  );
+
+  // 3. Columnas de trazabilidad en movimientos_inventario
+  await ensureColumn('movimientos_inventario', 'proveedor_id', 'ALTER TABLE movimientos_inventario ADD COLUMN proveedor_id INT NULL AFTER libro_id');
+  await ensureColumn('movimientos_inventario', 'documento_referencia', 'ALTER TABLE movimientos_inventario ADD COLUMN documento_referencia VARCHAR(60) NULL AFTER stock_nuevo');
+
+  // 4. Roles, permisos y segregacion estricta de ADMIN
+  await pool.query(`
+    INSERT IGNORE INTO roles (id, nombre, descripcion, es_sistema) VALUES
+      (6, 'PROVEEDOR', 'Proveedor o autor autorizado para cargar y ofrecer libros con trazabilidad y revision editorial', 1)
+  `);
+
+  await pool.query(`
+    INSERT IGNORE INTO permisos (id, codigo, modulo, nombre, descripcion) VALUES
+      (19, 'PUBLICAR_LIBROS_PROPIOS', 'Publicaciones', 'Publicar y ofrecer libros propios', 'Permite al usuario proveedor o autorizado subir libros, compartirlos o ofrecerlos en alquiler'),
+      (20, 'PROVEEDORES_GESTIONAR', 'Catalogo', 'Gestionar proveedores', 'Crear, editar y vincular proveedores de libros'),
+      (21, 'CATALOGO_APROBAR', 'Catalogo', 'Aprobar libros de proveedores', 'Revisar, aprobar o rechazar libros ingresados por proveedores')
+  `);
+
+  // Remover permisos transaccionales de cliente/publicacion del rol ADMIN si provienen de version anterior
+  await pool.query(`
+    DELETE rp FROM rol_permisos rp
+    INNER JOIN permisos p ON rp.permiso_id = p.id
+    WHERE rp.rol_id = 1 AND p.modulo IN ('Cliente', 'Publicaciones')
+  `);
+
+  await pool.query(`
+    INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
+    SELECT 1, id FROM permisos WHERE modulo NOT IN ('Cliente', 'Publicaciones')
+  `);
+
+  await pool.query(`
+    INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
+    SELECT 2, id FROM permisos WHERE codigo IN ('PROVEEDORES_GESTIONAR', 'CATALOGO_APROBAR')
+  `);
+
+  await pool.query(`
+    INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
+    SELECT 6, id FROM permisos WHERE codigo = 'PUBLICAR_LIBROS_PROPIOS'
+  `);
+
+  // 5. Proveedores iniciales y backfill en libros antiguos
+  await pool.query(`
+    INSERT IGNORE INTO proveedores (id, nombre_razon_social, nit_documento, tipo_proveedor, contacto_nombre, telefono, email, activo) VALUES
+      (1, 'Editorial y Distribuidora Danzara', '901.450.320-1', 'DISTRIBUIDORA', 'Coordinacion Editorial', '+57 310 555 0198', 'proveedores@libreriadanzara.com', 1),
+      (2, 'Penguin Random House Grupo Editorial', '830.056.120-4', 'EDITORIAL', 'Area Comercial', '+57 601 743 2200', 'distribucion@penguinrandomhouse.co', 1)
+  `);
+
+  await pool.query(`
+    UPDATE libros
+    SET proveedor_id = COALESCE(proveedor_id, 1),
+        documento_ingreso = COALESCE(documento_ingreso, 'ING-INI-001')
+    WHERE proveedor_id IS NULL OR documento_ingreso IS NULL
+  `);
+
+  // 6. Sincronizar vista vw_catalogo_libros desde init.sql
+  const initSqlPath = path.resolve(__dirname, '../../database/init.sql');
+  if (fs.existsSync(initSqlPath)) {
+    const sqlText = fs.readFileSync(initSqlPath, 'utf8');
+    const viewStart = sqlText.indexOf('CREATE OR REPLACE VIEW vw_catalogo_libros AS');
+    if (viewStart !== -1) {
+      const viewEnd = sqlText.indexOf(';', viewStart);
+      if (viewEnd !== -1) {
+        await pool.query(sqlText.slice(viewStart, viewEnd + 1));
+      }
+    }
+  }
+}
+
+module.exports = { ensureDatabaseUpgrades };
