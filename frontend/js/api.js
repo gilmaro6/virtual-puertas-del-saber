@@ -1,6 +1,6 @@
 // Para despliegue separado (Frontend en Vercel -> Backend en Render),
 // coloca aqui la URL publica de Render sin barra final, p. ej.: 'https://danzara-api.onrender.com'
-const PRODUCTION_BACKEND_ORIGIN = '';
+const PRODUCTION_BACKEND_ORIGIN = 'https://danzara-backend.onrender.com';
 
 const isExternalStaticServer =
   (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
