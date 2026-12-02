@@ -1021,8 +1021,14 @@ async function createSupplier(data, usuarioId, ipOrigen) {
     email = null,
     telefono = null,
     direccion = null,
+    porcentaje_participacion = 80,
+    banco_billetera = null,
+    tipo_cuenta = null,
+    numero_cuenta = null,
     activo = true
   } = data;
+
+  const pct = Math.min(Math.max(Number(porcentaje_participacion ?? 80), 0), 100);
 
   if (!nombre_razon_social || !String(nombre_razon_social).trim()) {
     throw new AppError('El nombre o razon social del proveedor es obligatorio', 400);
@@ -1049,8 +1055,10 @@ async function createSupplier(data, usuarioId, ipOrigen) {
     : `PRV-${Date.now().toString().slice(-8)}`;
 
   const [res] = await pool.query(
-    `INSERT INTO proveedores (tipo_proveedor, usuario_id, nombre_razon_social, nit_documento, email, telefono, direccion, activo, creado_por)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO proveedores (
+      tipo_proveedor, usuario_id, nombre_razon_social, nit_documento, email, telefono, direccion,
+      porcentaje_participacion, banco_billetera, tipo_cuenta, numero_cuenta, activo, creado_por
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       tipo_proveedor,
       cleanUserId,
@@ -1059,6 +1067,10 @@ async function createSupplier(data, usuarioId, ipOrigen) {
       email ? String(email).trim() : null,
       telefono ? String(telefono).trim() : null,
       direccion ? String(direccion).trim() : null,
+      Number.isNaN(pct) ? 80 : pct,
+      banco_billetera ? String(banco_billetera).trim() : null,
+      tipo_cuenta ? String(tipo_cuenta).trim() : null,
+      numero_cuenta ? String(numero_cuenta).trim() : null,
       activo === false || activo === 0 ? 0 : 1,
       usuarioId
     ]
@@ -1112,11 +1124,15 @@ async function updateSupplier(id, data, usuarioId, ipOrigen) {
   }
 
   const nextActivo = data.activo !== undefined ? (data.activo === false || data.activo === 0 ? 0 : 1) : current.activo;
+  const nextPct = data.porcentaje_participacion !== undefined
+    ? Math.min(Math.max(Number(data.porcentaje_participacion) || 0, 0), 100)
+    : Number(current.porcentaje_participacion ?? 80);
 
   await pool.query(
     `UPDATE proveedores SET
       tipo_proveedor = ?, usuario_id = ?, nombre_razon_social = ?, nit_documento = ?,
-      email = ?, telefono = ?, direccion = ?, activo = ?
+      email = ?, telefono = ?, direccion = ?,
+      porcentaje_participacion = ?, banco_billetera = ?, tipo_cuenta = ?, numero_cuenta = ?, activo = ?
      WHERE id = ?`,
     [
       nextTipo,
@@ -1126,6 +1142,10 @@ async function updateSupplier(id, data, usuarioId, ipOrigen) {
       data.email !== undefined ? (data.email ? String(data.email).trim() : null) : current.email,
       data.telefono !== undefined ? (data.telefono ? String(data.telefono).trim() : null) : current.telefono,
       data.direccion !== undefined ? (data.direccion ? String(data.direccion).trim() : null) : current.direccion,
+      nextPct,
+      data.banco_billetera !== undefined ? (data.banco_billetera ? String(data.banco_billetera).trim() : null) : current.banco_billetera,
+      data.tipo_cuenta !== undefined ? (data.tipo_cuenta ? String(data.tipo_cuenta).trim() : null) : current.tipo_cuenta,
+      data.numero_cuenta !== undefined ? (data.numero_cuenta ? String(data.numero_cuenta).trim() : null) : current.numero_cuenta,
       nextActivo,
       numericId
     ]

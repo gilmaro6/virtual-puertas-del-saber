@@ -32,6 +32,10 @@ async function ensureDatabaseUpgrades() {
       telefono VARCHAR(30) NULL,
       email VARCHAR(150) NULL,
       direccion VARCHAR(200) NULL,
+      porcentaje_participacion DECIMAL(5, 2) NOT NULL DEFAULT 80.00,
+      banco_billetera VARCHAR(80) NULL,
+      tipo_cuenta VARCHAR(40) NULL,
+      numero_cuenta VARCHAR(60) NULL,
       activo TINYINT(1) NOT NULL DEFAULT 1,
       creado_por CHAR(36) NULL,
       creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -39,6 +43,58 @@ async function ensureDatabaseUpgrades() {
       UNIQUE KEY uk_proveedores_nit (nit_documento),
       UNIQUE KEY uk_proveedores_usuario (usuario_id),
       KEY idx_proveedores_tipo (tipo_proveedor)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  // Columnas financieras de proveedores
+  await ensureColumn('proveedores', 'porcentaje_participacion', 'ALTER TABLE proveedores ADD COLUMN porcentaje_participacion DECIMAL(5, 2) NOT NULL DEFAULT 80.00 AFTER direccion');
+  await ensureColumn('proveedores', 'banco_billetera', 'ALTER TABLE proveedores ADD COLUMN banco_billetera VARCHAR(80) NULL AFTER porcentaje_participacion');
+  await ensureColumn('proveedores', 'tipo_cuenta', 'ALTER TABLE proveedores ADD COLUMN tipo_cuenta VARCHAR(40) NULL AFTER banco_billetera');
+  await ensureColumn('proveedores', 'numero_cuenta', 'ALTER TABLE proveedores ADD COLUMN numero_cuenta VARCHAR(60) NULL AFTER tipo_cuenta');
+
+  // Tablas de regalias y liquidaciones a proveedores
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS liquidaciones_proveedores (
+      id CHAR(36) NOT NULL,
+      consecutivo INT NOT NULL,
+      numero_comprobante VARCHAR(30) NOT NULL,
+      proveedor_id INT NOT NULL,
+      monto_total DECIMAL(12, 2) NOT NULL,
+      metodo_desembolso VARCHAR(40) NOT NULL DEFAULT 'TRANSFERENCIA',
+      referencia_pago VARCHAR(80) NULL,
+      cuenta_destino VARCHAR(120) NULL,
+      observacion VARCHAR(255) NULL,
+      pagado_por CHAR(36) NULL,
+      fecha_pago TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uk_liquidaciones_consecutivo (consecutivo),
+      UNIQUE KEY uk_liquidaciones_comprobante (numero_comprobante),
+      KEY idx_liquidaciones_proveedor (proveedor_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS regalias_proveedor (
+      id CHAR(36) NOT NULL,
+      proveedor_id INT NOT NULL,
+      libro_id CHAR(36) NOT NULL,
+      pedido_id CHAR(36) NOT NULL,
+      detalle_pedido_id CHAR(36) NOT NULL,
+      liquidacion_id CHAR(36) NULL,
+      tipo_operacion ENUM('COMPRA', 'ALQUILER') NOT NULL,
+      cantidad INT NOT NULL DEFAULT 1,
+      valor_bruto DECIMAL(12, 2) NOT NULL,
+      porcentaje_proveedor DECIMAL(5, 2) NOT NULL,
+      monto_proveedor DECIMAL(12, 2) NOT NULL,
+      comision_libreria DECIMAL(12, 2) NOT NULL,
+      estado ENUM('PENDIENTE', 'LIQUIDADA', 'ANULADA') NOT NULL DEFAULT 'PENDIENTE',
+      creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      actualizado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uk_regalias_detalle (detalle_pedido_id),
+      KEY idx_regalias_proveedor_estado (proveedor_id, estado),
+      KEY idx_regalias_libro (libro_id),
+      KEY idx_regalias_pedido (pedido_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
@@ -75,7 +131,8 @@ async function ensureDatabaseUpgrades() {
     INSERT IGNORE INTO permisos (id, codigo, modulo, nombre, descripcion) VALUES
       (19, 'PUBLICAR_LIBROS_PROPIOS', 'Publicaciones', 'Publicar y ofrecer libros propios', 'Permite al usuario proveedor o autorizado subir libros, compartirlos o ofrecerlos en alquiler'),
       (20, 'PROVEEDORES_GESTIONAR', 'Catalogo', 'Gestionar proveedores', 'Crear, editar y vincular proveedores de libros'),
-      (21, 'CATALOGO_APROBAR', 'Catalogo', 'Aprobar libros de proveedores', 'Revisar, aprobar o rechazar libros ingresados por proveedores')
+      (21, 'CATALOGO_APROBAR', 'Catalogo', 'Aprobar libros de proveedores', 'Revisar, aprobar o rechazar libros ingresados por proveedores'),
+      (22, 'LIQUIDACIONES_GESTIONAR', 'Catalogo', 'Liquidar regalias a proveedores', 'Consultar saldos pendientes y registrar pagos a proveedores')
   `);
 
   // Remover permisos transaccionales de cliente/publicacion del rol ADMIN si provienen de version anterior
@@ -92,7 +149,7 @@ async function ensureDatabaseUpgrades() {
 
   await pool.query(`
     INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
-    SELECT 2, id FROM permisos WHERE codigo IN ('PROVEEDORES_GESTIONAR', 'CATALOGO_APROBAR')
+    SELECT 2, id FROM permisos WHERE codigo IN ('PROVEEDORES_GESTIONAR', 'CATALOGO_APROBAR', 'LIQUIDACIONES_GESTIONAR')
   `);
 
   await pool.query(`

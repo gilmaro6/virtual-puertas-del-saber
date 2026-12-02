@@ -1032,13 +1032,44 @@ document.getElementById('openFavoritesBtn').addEventListener('click', (e) => {
   openFavoritesModal();
 });
 
-// --- Pasarela de Pagos Profesional ---
+// --- Pasarela de Pagos Organizada ---
 
-const paymentMethods = ['TARJETA', 'PSE', 'TRANSFERENCIA', 'EFECTIVO'];
-let currentPayIndex = 0;
+function requiresPhysicalShipping() {
+  return (currentCartItems || []).some(
+    (item) => item.formato === 'FISICO' || (item.formato === 'AMBOS' && item.tipo_operacion === 'COMPRA')
+  );
+}
+
+function updateCheckoutDeliveryUI() {
+  const needsPhysical = requiresPhysicalShipping();
+  const digitalNotice = document.getElementById('digitalDeliveryNotice');
+  const physicalBox = document.getElementById('physicalShippingBox');
+  const cashBtn = document.getElementById('payMethodCashBtn');
+  const cashSub = document.getElementById('cashMethodSubtitle');
+  const addrInput = document.getElementById('shippingAddress');
+  const cityInput = document.getElementById('shippingCity');
+
+  if (digitalNotice) digitalNotice.classList.toggle('d-none', needsPhysical);
+  if (physicalBox) physicalBox.classList.toggle('d-none', !needsPhysical);
+  if (addrInput) addrInput.required = needsPhysical;
+  if (cityInput) cityInput.required = needsPhysical;
+
+  if (cashBtn) {
+    cashBtn.disabled = !needsPhysical;
+    cashBtn.style.opacity = needsPhysical ? '1' : '0.55';
+    if (cashSub) {
+      cashSub.textContent = needsPhysical ? 'Efectivo al recibir' : 'Solo envios fisicos';
+    }
+    if (!needsPhysical && document.getElementById('paymentMethod').value === 'EFECTIVO') {
+      selectPaymentMethod('TARJETA');
+    }
+  }
+}
 
 function selectPaymentMethod(method) {
-  currentPayIndex = Math.max(paymentMethods.indexOf(method), 0);
+  if (method === 'EFECTIVO' && !requiresPhysicalShipping()) {
+    method = 'TARJETA';
+  }
   document.getElementById('paymentMethod').value = method;
 
   document.querySelectorAll('.pay-slide-btn').forEach((btn) => {
@@ -1064,6 +1095,7 @@ function renderCheckoutSummary() {
       <strong class="text-nowrap">${formatCurrency(item.subtotal)}</strong>
     </div>
   `).join('');
+  updateCheckoutDeliveryUI();
   updateCartTotalsUI();
 }
 
@@ -1105,14 +1137,6 @@ document.getElementById('backToCartBtn').addEventListener('click', () => {
 
 document.querySelectorAll('.pay-slide-btn').forEach((btn) => {
   btn.addEventListener('click', () => selectPaymentMethod(btn.dataset.method));
-});
-document.getElementById('prevPayBtn').addEventListener('click', () => {
-  currentPayIndex = (currentPayIndex - 1 + paymentMethods.length) % paymentMethods.length;
-  selectPaymentMethod(paymentMethods[currentPayIndex]);
-});
-document.getElementById('nextPayBtn').addEventListener('click', () => {
-  currentPayIndex = (currentPayIndex + 1) % paymentMethods.length;
-  selectPaymentMethod(paymentMethods[currentPayIndex]);
 });
 
 // Interactividad en vivo de la tarjeta bancaria 3D
@@ -1332,9 +1356,15 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
   }
 
   const metodo_pago = document.getElementById('paymentMethod').value;
-  const direccion_envio = document.getElementById('shippingAddress').value;
-  const ciudad = document.getElementById('shippingCity').value;
+  const needsPhysical = requiresPhysicalShipping();
+  const direccion_envio = needsPhysical ? document.getElementById('shippingAddress').value.trim() : 'Entrega digital en plataforma';
+  const ciudad = needsPhysical ? document.getElementById('shippingCity').value.trim() : 'Digital';
   const codigo_cupon = appliedCoupon ? appliedCoupon.codigo : null;
+
+  if (needsPhysical && (!direccion_envio || !ciudad)) {
+    showAlert('Ingresa la direccion y ciudad de envio para los libros fisicos de tu pedido.', 'warning', checkoutAlert);
+    return;
+  }
 
   if (metodo_pago === 'PSE') {
     const banco = document.getElementById('pseBank').value;
@@ -1716,6 +1746,15 @@ async function loadMyPublications() {
   try {
     const res = await apiRequest('/books/my-publications');
     const items = res.data || [];
+
+    const traceSelect = document.getElementById('traceBookSelect');
+    if (traceSelect) {
+      const prevVal = traceSelect.value;
+      traceSelect.innerHTML = '<option value="">Selecciona un libro...</option>' +
+        items.map((b) => `<option value="${b.id}">${b.titulo} (${b.estado_aprobacion})</option>`).join('');
+      if (prevVal && items.some((b) => b.id === prevVal)) traceSelect.value = prevVal;
+    }
+
     if (items.length === 0) {
       listEl.innerHTML = '<div class="alert alert-light border text-center small mb-0">Aun no has publicado libros propios. Usa el formulario para subir tu primera obra protegida.</div>';
       return;
@@ -1772,6 +1811,9 @@ async function loadMyPublications() {
                 <a href="visor.html?bookId=${b.id}" target="_blank" class="btn btn-outline-secondary btn-sm py-0 px-2" title="Probar en Visor Seguro">
                   <i class="bi bi-book-half"></i> Visor
                 </a>
+                <button type="button" class="btn btn-outline-success btn-sm py-0 px-2" onclick="openPublicationTraceability('${b.id}')" title="Ver trazabilidad completa">
+                  <i class="bi bi-diagram-3"></i> Trazabilidad
+                </button>
                 <button type="button" class="btn btn-outline-primary btn-sm py-0 px-2" onclick="shareBook('${b.id}', '${safeTitle}')" title="Compartir enlace">
                   <i class="bi bi-share"></i> Compartir
                 </button>
@@ -1835,11 +1877,223 @@ async function deleteMyPublication(bookId) {
   }
 }
 
+async function loadPublicationTraceability(bookId) {
+  const container = document.getElementById('pubTraceContainer');
+  if (!container) return;
+  if (!bookId) {
+    container.innerHTML = '<div class="alert alert-light border text-center small mb-0">Selecciona una obra arriba para ver su trazabilidad completa.</div>';
+    return;
+  }
+
+  container.innerHTML = '<p class="text-muted small">Consultando trazabilidad de la obra...</p>';
+  try {
+    const res = await apiRequest(`/royalties/publications/${bookId}/traceability`);
+    const { libro, operaciones, inventario, eventos_auditoria } = res.data;
+
+    const approvalClass = libro.estado_aprobacion === 'APROBADO'
+      ? 'success'
+      : libro.estado_aprobacion === 'RECHAZADO' ? 'danger' : 'warning text-dark';
+
+    container.innerHTML = `
+      <div class="card border mb-3">
+        <div class="card-body py-2 px-3 small">
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <strong>${libro.titulo}</strong>
+            <span class="badge bg-${approvalClass}">${libro.estado_aprobacion}</span>
+          </div>
+          <div class="row g-2 text-muted">
+            <div class="col-md-4"><strong>Doc. Radicacion:</strong> ${libro.documento_ingreso || 'N/A'}</div>
+            <div class="col-md-4"><strong>Proveedor:</strong> ${libro.proveedor_nombre || '-'}</div>
+            <div class="col-md-4"><strong>Ingresado por:</strong> ${libro.ingresado_por_nombre || '-'}</div>
+            <div class="col-md-4"><strong>Revisor Editorial:</strong> ${libro.aprobado_por_nombre || 'Pendiente'}</div>
+            <div class="col-md-4"><strong>Fecha Aprobacion:</strong> ${libro.fecha_aprobacion ? formatDate(libro.fecha_aprobacion) : 'Pendiente'}</div>
+            <div class="col-md-4"><strong>Modalidad / Formato:</strong> ${libro.modalidad_oferta} · ${libro.formato}</div>
+          </div>
+          ${libro.observacion_revision ? `<div class="mt-2 p-2 rounded bg-light border"><strong>Observacion editorial:</strong> ${libro.observacion_revision}</div>` : ''}
+        </div>
+      </div>
+
+      <div class="row g-3">
+        <div class="col-lg-7">
+          <div class="card border h-100">
+            <div class="card-body p-2">
+              <h6 class="fw-bold small mb-2 px-1">Compras y Alquileres Generados</h6>
+              ${operaciones.length === 0
+                ? '<div class="text-muted small p-2">Aun no registra compras ni alquileres.</div>'
+                : `<div class="table-responsive" style="max-height: 220px;">
+                    <table class="table table-sm align-middle mb-0 small">
+                      <thead><tr><th>Orden / Fecha</th><th>Tipo</th><th>Bruto</th><th>Tu Regalia</th><th>Estado</th></tr></thead>
+                      <tbody>
+                        ${operaciones.map((op) => `
+                          <tr>
+                            <td><strong>${op.numero_orden}</strong><br><span class="text-muted">${formatDate(op.fecha_operacion)} · ${op.cliente_referencia}</span></td>
+                            <td>
+                              <span class="badge bg-primary-subtle text-primary">${op.tipo_operacion}</span>
+                              ${op.fecha_vencimiento ? `<br><span class="text-muted">${op.estado_alquiler}</span>` : ''}
+                            </td>
+                            <td>${formatCurrency(op.subtotal)}</td>
+                            <td class="fw-semibold text-success">${op.monto_proveedor !== null ? formatCurrency(op.monto_proveedor) : '-'}</td>
+                            <td><span class="badge bg-${op.estado_regalia === 'LIQUIDADA' ? 'success' : op.estado_regalia === 'ANULADA' ? 'danger' : 'warning text-dark'}">${op.estado_regalia || op.pedido_estado}</span></td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  </div>`
+              }
+            </div>
+          </div>
+        </div>
+        <div class="col-lg-5">
+          <div class="card border h-100">
+            <div class="card-body p-2">
+              <h6 class="fw-bold small mb-2 px-1">Bitacora de Revision, Inventario y Seguridad</h6>
+              <div style="max-height: 220px; overflow-y: auto;" class="small">
+                ${eventos_auditoria.map((ev) => `
+                  <div class="border-bottom py-1 px-1">
+                    <span class="badge bg-${ev.accion === 'ALERTA_SEGURIDAD_LECTOR' ? 'danger' : 'secondary'}">${ev.accion}</span>
+                    <span class="text-muted ms-1">${formatDate(ev.creado_en)}</span>
+                  </div>
+                `).join('') || '<div class="text-muted p-2">Sin eventos registrados.</div>'}
+                ${inventario.map((inv) => `
+                  <div class="border-bottom py-1 px-1 text-muted">
+                    <strong>Kardex ${inv.tipo_movimiento}:</strong> ${inv.cantidad} und. (${inv.motivo || '-'}) · ${formatDate(inv.creado_en)}
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  } catch (error) {
+    container.innerHTML = `<div class="alert alert-danger small mb-0">${error.message}</div>`;
+  }
+}
+
+function openPublicationTraceability(bookId) {
+  const select = document.getElementById('traceBookSelect');
+  if (select) select.value = bookId;
+  const tabBtn = document.getElementById('pubTabTraceBtn');
+  if (tabBtn) bootstrap.Tab.getOrCreateInstance(tabBtn).show();
+  loadPublicationTraceability(bookId);
+}
+
+async function loadMySupplierDashboard() {
+  const kpiEl = document.getElementById('providerEarningsKpis');
+  const royaltiesBody = document.getElementById('providerRoyaltiesTable');
+  const settlementsBody = document.getElementById('providerSettlementsTable');
+  if (!kpiEl || !royaltiesBody || !settlementsBody) return;
+
+  try {
+    const res = await apiRequest('/royalties/my');
+    const { proveedor, resumen, regalias, liquidaciones } = res.data;
+
+    document.getElementById('payoutBanco').value = proveedor.banco_billetera || '';
+    document.getElementById('payoutTipoCuenta').value = proveedor.tipo_cuenta || 'BILLETERA_DIGITAL';
+    document.getElementById('payoutNumeroCuenta').value = proveedor.numero_cuenta || '';
+
+    kpiEl.innerHTML = `
+      <div class="col-6 col-md-3">
+        <div class="p-2 border rounded bg-light h-100">
+          <div class="small text-muted">Saldo Pendiente</div>
+          <div class="fs-5 fw-bold text-warning">${formatCurrency(resumen.saldo_pendiente)}</div>
+          <div class="text-muted" style="font-size: 0.72rem;">Participacion: ${proveedor.porcentaje_participacion}%</div>
+        </div>
+      </div>
+      <div class="col-6 col-md-3">
+        <div class="p-2 border rounded bg-light h-100">
+          <div class="small text-muted">Total Pagado</div>
+          <div class="fs-5 fw-bold text-success">${formatCurrency(resumen.saldo_liquidado)}</div>
+          <div class="text-muted" style="font-size: 0.72rem;">Liquidaciones recibidas</div>
+        </div>
+      </div>
+      <div class="col-6 col-md-3">
+        <div class="p-2 border rounded bg-light h-100">
+          <div class="small text-muted">Total Generado</div>
+          <div class="fs-5 fw-bold text-primary">${formatCurrency(resumen.total_ganado)}</div>
+          <div class="text-muted" style="font-size: 0.72rem;">Comision libreria: ${formatCurrency(resumen.total_comision_libreria)}</div>
+        </div>
+      </div>
+      <div class="col-6 col-md-3">
+        <div class="p-2 border rounded bg-light h-100">
+          <div class="small text-muted">Operaciones</div>
+          <div class="fs-5 fw-bold">${resumen.total_ventas + resumen.total_alquileres}</div>
+          <div class="text-muted" style="font-size: 0.72rem;">${resumen.total_ventas} ventas · ${resumen.total_alquileres} alq.</div>
+        </div>
+      </div>
+    `;
+
+    royaltiesBody.innerHTML = regalias.length === 0
+      ? '<tr><td colspan="5" class="text-center text-muted py-3">Aun no hay ventas o alquileres de tus obras.</td></tr>'
+      : regalias.map((r) => `
+          <tr>
+            <td><strong>${r.libro_titulo}</strong><br><span class="text-muted">${r.numero_orden} · ${formatDate(r.creado_en)}</span></td>
+            <td><span class="badge bg-info-subtle text-dark">${r.tipo_operacion}</span></td>
+            <td>${formatCurrency(r.valor_bruto)}</td>
+            <td class="fw-bold text-success">${formatCurrency(r.monto_proveedor)}</td>
+            <td>
+              <span class="badge bg-${r.estado === 'LIQUIDADA' ? 'success' : r.estado === 'ANULADA' ? 'danger' : 'warning text-dark'}">${r.estado}</span>
+              ${r.numero_comprobante ? `<br><span class="text-muted">${r.numero_comprobante}</span>` : ''}
+            </td>
+          </tr>
+        `).join('');
+
+    settlementsBody.innerHTML = liquidaciones.length === 0
+      ? '<tr><td colspan="4" class="text-center text-muted py-3">Aun no has recibido liquidaciones.</td></tr>'
+      : liquidaciones.map((l) => `
+          <tr>
+            <td><strong>${l.numero_comprobante}</strong>${l.referencia_pago ? `<br><span class="text-muted">Ref: ${l.referencia_pago}</span>` : ''}</td>
+            <td>${formatDate(l.fecha_pago)}</td>
+            <td>${l.metodo_desembolso}</td>
+            <td class="fw-bold text-success">${formatCurrency(l.monto_total)}</td>
+          </tr>
+        `).join('');
+  } catch (error) {
+    kpiEl.innerHTML = `<div class="col-12"><div class="alert alert-danger small mb-0">${error.message}</div></div>`;
+  }
+}
+
 function openMyPublicationsModal() {
   document.getElementById('pubAlert').innerHTML = '';
   resetPublicationForm();
+  const firstTab = document.getElementById('pubTabCatalogBtn');
+  if (firstTab) bootstrap.Tab.getOrCreateInstance(firstTab).show();
   loadMyPublications();
+  loadMySupplierDashboard();
   bootstrap.Modal.getOrCreateInstance(document.getElementById('myPublicationsModal')).show();
+}
+
+const traceBookSelect = document.getElementById('traceBookSelect');
+if (traceBookSelect) {
+  traceBookSelect.addEventListener('change', (e) => loadPublicationTraceability(e.target.value));
+}
+const refreshTraceBtn = document.getElementById('refreshTraceBtn');
+if (refreshTraceBtn) {
+  refreshTraceBtn.addEventListener('click', () => {
+    const val = document.getElementById('traceBookSelect')?.value;
+    loadPublicationTraceability(val);
+  });
+}
+const payoutAccountForm = document.getElementById('payoutAccountForm');
+if (payoutAccountForm) {
+  payoutAccountForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pubAlert = document.getElementById('pubAlert');
+    try {
+      await apiRequest('/royalties/my/payout-account', {
+        method: 'PUT',
+        body: JSON.stringify({
+          banco_billetera: document.getElementById('payoutBanco').value.trim(),
+          tipo_cuenta: document.getElementById('payoutTipoCuenta').value,
+          numero_cuenta: document.getElementById('payoutNumeroCuenta').value.trim()
+        })
+      });
+      showAlert('Cuenta bancaria o billetera guardada correctamente para recibir pagos.', 'success', pubAlert);
+      await loadMySupplierDashboard();
+    } catch (error) {
+      showAlert(error.message, 'danger', pubAlert);
+    }
+  });
 }
 
 document.getElementById('openMyPublicationsBtn').addEventListener('click', (e) => {
@@ -1979,6 +2233,7 @@ document.getElementById('myPublicationForm').addEventListener('submit', async (e
     }
     resetPublicationForm();
     await loadMyPublications();
+    await loadMySupplierDashboard();
     await loadBooks();
   } catch (error) {
     showAlert(error.message, 'danger', pubAlert);

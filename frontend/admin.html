@@ -38,6 +38,9 @@
         <button type="button" class="admin-nav-btn" data-group="catalogo" data-section="suppliersTab" data-label="Proveedores y Trazabilidad" data-perm="PROVEEDORES_GESTIONAR">
           <i class="bi bi-truck"></i><span>Proveedores</span>
         </button>
+        <button type="button" class="admin-nav-btn" data-group="catalogo" data-section="settlementsTab" data-label="Liquidaciones y Pagos a Proveedores" data-perm="LIQUIDACIONES_GESTIONAR">
+          <i class="bi bi-cash-coin"></i><span>Liquidaciones</span>
+        </button>
         <button type="button" class="admin-nav-btn" data-group="catalogo" data-section="paramsTab" data-label="Parametrizacion del Catalogo" data-perm="PARAMETRIZACION_GESTIONAR">
           <i class="bi bi-sliders"></i><span>Parametrizacion</span>
         </button>
@@ -273,6 +276,20 @@
                       <label class="form-label small fw-semibold">Direccion</label>
                       <input type="text" class="form-control form-control-sm" id="supplierDireccion" placeholder="Ciudad o direccion comercial">
                     </div>
+                    <div class="row g-2 mb-2">
+                      <div class="col-5">
+                        <label class="form-label small fw-semibold">% Proveedor</label>
+                        <input type="number" class="form-control form-control-sm" id="supplierPorcentaje" min="0" max="100" step="0.5" value="80">
+                      </div>
+                      <div class="col-7">
+                        <label class="form-label small fw-semibold">Banco / Billetera</label>
+                        <input type="text" class="form-control form-control-sm" id="supplierBanco" placeholder="Nequi / Bancolombia">
+                      </div>
+                    </div>
+                    <div class="mb-2">
+                      <label class="form-label small fw-semibold">Numero Cuenta / Celular Pago</label>
+                      <input type="text" class="form-control form-control-sm" id="supplierNumeroCuenta" placeholder="Cuenta de desembolso">
+                    </div>
                     <div class="form-check form-switch mb-3">
                       <input class="form-check-input" type="checkbox" id="supplierActivo" checked>
                       <label class="form-check-label small" for="supplierActivo">Proveedor activo para ingresos</label>
@@ -293,6 +310,7 @@
                           <th>Proveedor</th>
                           <th>Tipo / NIT</th>
                           <th>Usuario Vinculado</th>
+                          <th>Part. / Cuenta</th>
                           <th>Libros</th>
                           <th>Estado</th>
                           <th>Acciones</th>
@@ -302,6 +320,56 @@
                     </table>
                   </div>
                 </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Liquidaciones a Proveedores -->
+        <section class="admin-section d-none" id="settlementsTab">
+          <div class="mb-3">
+            <h4 class="fw-bold mb-0">Liquidaciones y Pagos de Regalias a Proveedores</h4>
+            <p class="text-muted small mb-0">Gestiona los saldos acumulados por ventas o alquileres de libros de cada proveedor y emite comprobantes de desembolso.</p>
+          </div>
+          <div class="card card-pds shadow-sm mb-4">
+            <div class="card-body">
+              <h5 class="fw-bold mb-3">Saldos Pendientes por Proveedor</h5>
+              <div class="table-responsive">
+                <table class="table table-sm table-hover align-middle mb-0">
+                  <thead>
+                    <tr>
+                      <th>Proveedor</th>
+                      <th>Cuenta Destino</th>
+                      <th>% Part.</th>
+                      <th>Pendiente por Pagar</th>
+                      <th>Total Pagado</th>
+                      <th>Comision Danzara</th>
+                      <th>Accion</th>
+                    </tr>
+                  </thead>
+                  <tbody id="adminSupplierSummaryTable"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+          <div class="card card-pds shadow-sm">
+            <div class="card-body">
+              <h5 class="fw-bold mb-3">Historial de Liquidaciones Emitidas</h5>
+              <div class="table-responsive">
+                <table class="table table-sm table-striped align-middle mb-0">
+                  <thead>
+                    <tr>
+                      <th>Comprobante</th>
+                      <th>Fecha</th>
+                      <th>Proveedor</th>
+                      <th>Metodo / Ref.</th>
+                      <th>Cuenta Destino</th>
+                      <th>Monto Pagado</th>
+                      <th>Autorizado por</th>
+                    </tr>
+                  </thead>
+                  <tbody id="adminSettlementsTable"></tbody>
+                </table>
               </div>
             </div>
           </div>
@@ -1066,6 +1134,46 @@
     </div>
   </div>
 
+  <!-- Modal Registrar Liquidacion a Proveedor -->
+  <div class="modal fade" id="settlementModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header" style="background-color: var(--pds-primary); color: #ffffff;">
+          <h5 class="modal-title fw-bold">Registrar Pago / Liquidacion</h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <form id="settlementForm">
+            <input type="hidden" id="settleSupplierId">
+            <p class="small mb-1">Proveedor: <strong id="settleSupplierName"></strong></p>
+            <p class="small text-muted mb-2">Cuenta registrada: <strong id="settleSupplierAccount"></strong></p>
+            <div class="alert alert-success py-2 small fw-bold mb-3">
+              Monto total a liquidar: <span id="settleAmountLabel">$0</span>
+            </div>
+            <div class="mb-2">
+              <label class="form-label small fw-semibold">Metodo de Desembolso</label>
+              <select class="form-select form-select-sm" id="settleMethod">
+                <option value="TRANSFERENCIA">Transferencia Bancaria</option>
+                <option value="NEQUI">Nequi</option>
+                <option value="DAVIPLATA">Daviplata</option>
+                <option value="CONSIGNACION">Consignacion</option>
+              </select>
+            </div>
+            <div class="mb-2">
+              <label class="form-label small fw-semibold">Referencia / Numero de Transaccion</label>
+              <input type="text" class="form-control form-control-sm" id="settleReference" placeholder="Ej. TRF-2026-0045" required>
+            </div>
+            <div class="mb-3">
+              <label class="form-label small fw-semibold">Observacion (opcional)</label>
+              <input type="text" class="form-control form-control-sm" id="settleObservation" placeholder="Liquidacion corte mensual...">
+            </div>
+            <button type="submit" class="btn btn-pds btn-sm w-100">Emitir Comprobante y Pagar</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal Confirmacion Corporativo -->
   <div class="modal fade" id="confirmActionModal" tabindex="-1">
     <div class="modal-dialog modal-dialog-centered">
@@ -1085,7 +1193,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
-  <script src="js/api.js?v=20"></script>
-  <script src="js/admin.js?v=20"></script>
+  <script src="js/api.js?v=23"></script>
+  <script src="js/admin.js?v=23"></script>
 </body>
 </html>

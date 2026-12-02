@@ -168,6 +168,10 @@ CREATE TABLE IF NOT EXISTS proveedores (
   telefono VARCHAR(30) NULL,
   email VARCHAR(150) NULL,
   direccion VARCHAR(200) NULL,
+  porcentaje_participacion DECIMAL(5, 2) NOT NULL DEFAULT 80.00,
+  banco_billetera VARCHAR(80) NULL,
+  tipo_cuenta VARCHAR(40) NULL,
+  numero_cuenta VARCHAR(60) NULL,
   activo TINYINT(1) NOT NULL DEFAULT 1,
   creado_por CHAR(36) NULL,
   creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -549,6 +553,75 @@ CREATE TABLE IF NOT EXISTS auditoria_acciones (
     ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS liquidaciones_proveedores (
+  id CHAR(36) NOT NULL,
+  consecutivo INT NOT NULL,
+  numero_comprobante VARCHAR(30) NOT NULL,
+  proveedor_id INT NOT NULL,
+  monto_total DECIMAL(12, 2) NOT NULL,
+  metodo_desembolso VARCHAR(40) NOT NULL DEFAULT 'TRANSFERENCIA',
+  referencia_pago VARCHAR(80) NULL,
+  cuenta_destino VARCHAR(120) NULL,
+  observacion VARCHAR(255) NULL,
+  pagado_por CHAR(36) NULL,
+  fecha_pago TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_liquidaciones_consecutivo (consecutivo),
+  UNIQUE KEY uk_liquidaciones_comprobante (numero_comprobante),
+  KEY idx_liquidaciones_proveedor (proveedor_id),
+  CONSTRAINT fk_liquidaciones_proveedor
+    FOREIGN KEY (proveedor_id) REFERENCES proveedores (id)
+    ON DELETE RESTRICT
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_liquidaciones_pagador
+    FOREIGN KEY (pagado_por) REFERENCES usuarios (id)
+    ON DELETE SET NULL
+    ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS regalias_proveedor (
+  id CHAR(36) NOT NULL,
+  proveedor_id INT NOT NULL,
+  libro_id CHAR(36) NOT NULL,
+  pedido_id CHAR(36) NOT NULL,
+  detalle_pedido_id CHAR(36) NOT NULL,
+  liquidacion_id CHAR(36) NULL,
+  tipo_operacion ENUM('COMPRA', 'ALQUILER') NOT NULL,
+  cantidad INT NOT NULL DEFAULT 1,
+  valor_bruto DECIMAL(12, 2) NOT NULL,
+  porcentaje_proveedor DECIMAL(5, 2) NOT NULL,
+  monto_proveedor DECIMAL(12, 2) NOT NULL,
+  comision_libreria DECIMAL(12, 2) NOT NULL,
+  estado ENUM('PENDIENTE', 'LIQUIDADA', 'ANULADA') NOT NULL DEFAULT 'PENDIENTE',
+  creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  actualizado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_regalias_detalle (detalle_pedido_id),
+  KEY idx_regalias_proveedor_estado (proveedor_id, estado),
+  KEY idx_regalias_libro (libro_id),
+  KEY idx_regalias_pedido (pedido_id),
+  CONSTRAINT fk_regalias_proveedor
+    FOREIGN KEY (proveedor_id) REFERENCES proveedores (id)
+    ON DELETE RESTRICT
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_regalias_libro
+    FOREIGN KEY (libro_id) REFERENCES libros (id)
+    ON DELETE RESTRICT
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_regalias_pedido
+    FOREIGN KEY (pedido_id) REFERENCES pedidos (id)
+    ON DELETE CASCADE
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_regalias_detalle
+    FOREIGN KEY (detalle_pedido_id) REFERENCES detalle_pedidos (id)
+    ON DELETE CASCADE
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_regalias_liquidacion
+    FOREIGN KEY (liquidacion_id) REFERENCES liquidaciones_proveedores (id)
+    ON DELETE SET NULL
+    ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ==========================================================
 -- 5. VISTA DE CONSULTA PARA CATALOGO DE LIBROS
 -- ==========================================================
@@ -666,7 +739,8 @@ INSERT IGNORE INTO permisos (id, codigo, modulo, nombre, descripcion) VALUES
   (18, 'ESCRIBIR_RESENAS', 'Cliente', 'Publicar resenas', 'Calificar y comentar libros del catalogo'),
   (19, 'PUBLICAR_LIBROS_PROPIOS', 'Publicaciones', 'Publicar y ofrecer libros propios', 'Permite al usuario proveedor o autorizado subir libros, compartirlos o ofrecerlos en alquiler'),
   (20, 'PROVEEDORES_GESTIONAR', 'Catalogo', 'Gestionar proveedores', 'Crear, editar y vincular proveedores de libros'),
-  (21, 'CATALOGO_APROBAR', 'Catalogo', 'Aprobar libros de proveedores', 'Revisar, aprobar o rechazar libros ingresados por proveedores');
+  (21, 'CATALOGO_APROBAR', 'Catalogo', 'Aprobar libros de proveedores', 'Revisar, aprobar o rechazar libros ingresados por proveedores'),
+  (22, 'LIQUIDACIONES_GESTIONAR', 'Catalogo', 'Liquidar regalias a proveedores', 'Consultar saldos pendientes y registrar pagos a proveedores');
 
 -- Permisos administrativos para ADMIN (sin permisos transaccionales de cliente ni de publicacion personal)
 INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
@@ -678,7 +752,7 @@ INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
 SELECT 2, id FROM permisos
 WHERE codigo IN (
   'PANEL_ADMIN_ACCESO', 'DASHBOARD_VER', 'CATALOGO_CREAR', 'CATALOGO_EDITAR',
-  'PARAMETRIZACION_GESTIONAR', 'PROVEEDORES_GESTIONAR', 'CATALOGO_APROBAR',
+  'PARAMETRIZACION_GESTIONAR', 'PROVEEDORES_GESTIONAR', 'CATALOGO_APROBAR', 'LIQUIDACIONES_GESTIONAR',
   'PEDIDOS_VER_TODOS', 'PEDIDOS_CAMBIAR_ESTADO', 'INVENTARIO_VER'
 );
 

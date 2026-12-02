@@ -498,7 +498,7 @@ async function loadSuppliers() {
     if (!tbody || !hasPerm('PROVEEDORES_GESTIONAR')) return;
 
     if (cachedSuppliers.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-3">No hay proveedores registrados.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-3">No hay proveedores registrados.</td></tr>';
       return;
     }
 
@@ -513,6 +513,10 @@ async function loadSuppliers() {
           ${s.nit_documento ? `<br><small class="text-muted">NIT/Doc: ${s.nit_documento}</small>` : ''}
         </td>
         <td class="small">${s.usuario_email ? `${s.usuario_email} (${s.usuario_rol})` : '<span class="text-muted">Externo</span>'}</td>
+        <td class="small">
+          <strong>${Number(s.porcentaje_participacion ?? 80)}%</strong>
+          ${s.banco_billetera ? `<br><span class="text-muted">${s.banco_billetera} · ${s.numero_cuenta || '-'}</span>` : '<br><span class="text-muted">Sin cuenta</span>'}
+        </td>
         <td><span class="badge bg-light text-dark border">${s.total_libros || 0}</span></td>
         <td><span class="badge bg-${s.activo ? 'success' : 'secondary'}">${s.activo ? 'ACTIVO' : 'INACTIVO'}</span></td>
         <td>
@@ -529,6 +533,7 @@ async function loadSuppliers() {
 function resetSupplierForm() {
   document.getElementById('supplierForm').reset();
   document.getElementById('supplierId').value = '';
+  document.getElementById('supplierPorcentaje').value = 80;
   document.getElementById('supplierActivo').checked = true;
   document.getElementById('supplierFormTitle').textContent = 'Registrar Proveedor';
   document.getElementById('supplierCancelEditBtn').classList.add('d-none');
@@ -545,6 +550,9 @@ function editSupplier(id) {
   document.getElementById('supplierTelefono').value = s.telefono || '';
   document.getElementById('supplierEmail').value = s.email || '';
   document.getElementById('supplierDireccion').value = s.direccion || '';
+  document.getElementById('supplierPorcentaje').value = Number(s.porcentaje_participacion ?? 80);
+  document.getElementById('supplierBanco').value = s.banco_billetera || '';
+  document.getElementById('supplierNumeroCuenta').value = s.numero_cuenta || '';
   document.getElementById('supplierActivo').checked = Boolean(s.activo);
   document.getElementById('supplierFormTitle').textContent = 'Editar Proveedor';
   document.getElementById('supplierCancelEditBtn').classList.remove('d-none');
@@ -579,6 +587,9 @@ document.getElementById('supplierForm').addEventListener('submit', async (e) => 
     telefono: document.getElementById('supplierTelefono').value || null,
     email: document.getElementById('supplierEmail').value || null,
     direccion: document.getElementById('supplierDireccion').value || null,
+    porcentaje_participacion: Number(document.getElementById('supplierPorcentaje').value ?? 80),
+    banco_billetera: document.getElementById('supplierBanco').value.trim() || null,
+    numero_cuenta: document.getElementById('supplierNumeroCuenta').value.trim() || null,
     activo: document.getElementById('supplierActivo').checked
   };
   try {
@@ -1663,12 +1674,110 @@ document.getElementById('auditClearBtn').addEventListener('click', () => {
   loadAuditHistory();
 });
 
+let cachedSettlementSummaries = [];
+
+async function loadSettlements() {
+  if (!hasPerm('LIQUIDACIONES_GESTIONAR')) return;
+  try {
+    const [sumRes, listRes] = await Promise.all([
+      apiRequest('/royalties/admin/summary'),
+      apiRequest('/royalties/admin/settlements')
+    ]);
+    cachedSettlementSummaries = sumRes.data || [];
+    const settlements = listRes.data || [];
+
+    const sumBody = document.getElementById('adminSupplierSummaryTable');
+    if (sumBody) {
+      sumBody.innerHTML = cachedSettlementSummaries.length === 0
+        ? '<tr><td colspan="7" class="text-center text-muted py-3">No hay proveedores registrados.</td></tr>'
+        : cachedSettlementSummaries.map((s) => {
+            const pending = Number(s.saldo_pendiente) || 0;
+            const cuenta = s.banco_billetera && s.numero_cuenta
+              ? `${s.banco_billetera} (${s.numero_cuenta})`
+              : '<span class="text-muted">Sin registrar</span>';
+            return `
+              <tr>
+                <td class="fw-semibold">${s.nombre_razon_social}<br><small class="text-muted">${s.tipo_proveedor}</small></td>
+                <td class="small">${cuenta}</td>
+                <td>${Number(s.porcentaje_participacion ?? 80)}%</td>
+                <td class="fw-bold text-${pending > 0 ? 'warning' : 'muted'}">${formatCurrency(pending)}<br><small class="text-muted">${s.movimientos_pendientes} mov.</small></td>
+                <td class="text-success fw-semibold">${formatCurrency(s.saldo_liquidado)}</td>
+                <td class="text-primary">${formatCurrency(s.comision_libreria_total)}</td>
+                <td>
+                  <button type="button" class="btn btn-sm btn-pds" onclick="openSettlementModal('${s.id}')" ${pending <= 0 ? 'disabled' : ''}>
+                    <i class="bi bi-cash-stack"></i> Liquidar
+                  </button>
+                </td>
+              </tr>
+            `;
+          }).join('');
+    }
+
+    const histBody = document.getElementById('adminSettlementsTable');
+    if (histBody) {
+      histBody.innerHTML = settlements.length === 0
+        ? '<tr><td colspan="7" class="text-center text-muted py-3">Aun no se han emitido liquidaciones a proveedores.</td></tr>'
+        : settlements.map((l) => `
+            <tr>
+              <td><strong>${l.numero_comprobante}</strong></td>
+              <td class="small">${formatDate(l.fecha_pago)}</td>
+              <td class="fw-semibold">${l.proveedor_nombre}</td>
+              <td class="small">${l.metodo_desembolso}${l.referencia_pago ? `<br><span class="text-muted">Ref: ${l.referencia_pago}</span>` : ''}</td>
+              <td class="small">${l.cuenta_destino || '-'}</td>
+              <td class="fw-bold text-success">${formatCurrency(l.monto_total)}</td>
+              <td class="small">${l.pagado_por_nombre || 'Admin'}</td>
+            </tr>
+          `).join('');
+    }
+  } catch (error) {
+    showAdminAlert(error.message, 'warning');
+  }
+}
+
+function openSettlementModal(supplierId) {
+  const s = cachedSettlementSummaries.find((x) => String(x.id) === String(supplierId));
+  if (!s) return;
+  document.getElementById('settleSupplierId').value = s.id;
+  document.getElementById('settleSupplierName').textContent = s.nombre_razon_social;
+  document.getElementById('settleSupplierAccount').textContent = s.banco_billetera && s.numero_cuenta
+    ? `${s.banco_billetera} · ${s.numero_cuenta}`
+    : 'No parametrizada aun';
+  document.getElementById('settleAmountLabel').textContent = formatCurrency(s.saldo_pendiente);
+  document.getElementById('settleReference').value = '';
+  document.getElementById('settleObservation').value = '';
+  new bootstrap.Modal(document.getElementById('settlementModal')).show();
+}
+
+const settlementForm = document.getElementById('settlementForm');
+if (settlementForm) {
+  settlementForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await apiRequest('/royalties/admin/settlements', {
+        method: 'POST',
+        body: JSON.stringify({
+          proveedor_id: Number(document.getElementById('settleSupplierId').value),
+          metodo_desembolso: document.getElementById('settleMethod').value,
+          referencia_pago: document.getElementById('settleReference').value.trim(),
+          observacion: document.getElementById('settleObservation').value.trim() || null
+        })
+      });
+      bootstrap.Modal.getInstance(document.getElementById('settlementModal')).hide();
+      showAdminAlert(`Comprobante ${res.data.numero_comprobante} emitido por ${formatCurrency(res.data.monto_total)}.`, 'success');
+      await Promise.all([loadSettlements(), loadAuditHistory()]);
+    } catch (error) {
+      showAdminAlert(error.message, 'danger');
+    }
+  });
+}
+
 initSidebarControls();
 
 if (checkAdminSession()) {
   loadDashboard();
   loadMetaSelects();
   loadSuppliers();
+  loadSettlements();
   loadRolesAndPermissions();
   loadAdminBooks();
   loadUsers();

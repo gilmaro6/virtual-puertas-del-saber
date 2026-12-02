@@ -5,6 +5,7 @@ const { pool } = require('../config/database');
 const AppError = require('../utils/appError');
 const { logAudit } = require('./auditService');
 const couponService = require('./couponService');
+const { recordRoyaltiesForOrder, cancelOrderRoyalties } = require('./royaltyService');
 
 const DAILY_LATE_FEE = 2000;
 
@@ -250,6 +251,10 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
 
     await connection.query('DELETE FROM carrito_items WHERE usuario_id = ?', [usuarioId]);
 
+    if (estadoInicial !== 'PENDIENTE') {
+      await recordRoyaltiesForOrder(connection, orderId);
+    }
+
     await connection.commit();
   } catch (error) {
     await connection.rollback();
@@ -462,6 +467,10 @@ async function updateOrderStatus(orderId, { estado, comentario = null }, adminId
          WHERE pedido_id = ?`,
         [orderId]
       );
+
+      await cancelOrderRoyalties(connection, orderId);
+    } else if (['PAGADO', 'EN_PREPARACION', 'ENVIADO', 'ENTREGADO'].includes(estado)) {
+      await recordRoyaltiesForOrder(connection, orderId);
     }
 
     await connection.commit();

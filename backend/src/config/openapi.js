@@ -30,7 +30,8 @@ const openApiSpec = {
     { name: 'Pedidos y Visor', description: 'Checkout, facturas, seguimiento, alquileres, devoluciones y e-Reader protegido' },
     { name: 'Cupones', description: 'Administracion y validacion de cupones promocionales' },
     { name: 'Usuarios y RBAC', description: 'Gestion de usuarios, roles y permisos individuales' },
-    { name: 'Dashboard', description: 'Indicadores KPI, graficas, alertas operativas y exportacion CSV' }
+    { name: 'Dashboard', description: 'Indicadores KPI, graficas, alertas operativas y exportacion CSV' },
+    { name: 'Regalias y Proveedores', description: 'Ganancias, trazabilidad por obra, cuenta de cobro y liquidaciones a proveedores' }
   ],
   paths: {
     '/health': {
@@ -453,6 +454,53 @@ const openApiSpec = {
         summary: 'Exportar reporte CSV (sales, inventory, audit)',
         parameters: [{ name: 'type', in: 'path', required: true, schema: { type: 'string', enum: ['sales', 'inventory', 'audit'] } }],
         responses: { 200: { description: 'Archivo CSV descargable' } }
+      }
+    },
+    '/royalties/my': {
+      get: {
+        tags: ['Regalias y Proveedores'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Consultar saldo pendiente, regalias y liquidaciones del proveedor autenticado',
+        responses: { 200: { description: 'Resumen financiero y detalle de regalias del proveedor' } }
+      }
+    },
+    '/royalties/my/payout-account': {
+      put: {
+        tags: ['Regalias y Proveedores'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Configurar banco o billetera donde el proveedor recibe pagos',
+        responses: { 200: { description: 'Cuenta de cobro actualizada' } }
+      }
+    },
+    '/royalties/publications/{bookId}/traceability': {
+      get: {
+        tags: ['Regalias y Proveedores'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Consultar trazabilidad completa de una publicacion (revision, alquileres/compras, kardex y seguridad)',
+        parameters: [{ name: 'bookId', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { 200: { description: 'Trazabilidad completa de la obra' } }
+      }
+    },
+    '/royalties/admin/summary': {
+      get: {
+        tags: ['Regalias y Proveedores'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Resumen de saldos pendientes y liquidados por proveedor (LIQUIDACIONES_GESTIONAR)',
+        responses: { 200: { description: 'Listado de saldos por proveedor' } }
+      }
+    },
+    '/royalties/admin/settlements': {
+      get: {
+        tags: ['Regalias y Proveedores'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Historial de comprobantes de liquidacion emitidos a proveedores',
+        responses: { 200: { description: 'Historial de liquidaciones' } }
+      },
+      post: {
+        tags: ['Regalias y Proveedores'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Liquidar saldo pendiente de un proveedor y emitir comprobante LQ-XXXX',
+        responses: { 201: { description: 'Liquidacion emitida y regalias marcadas como LIQUIDADAS' } }
       }
     }
   }

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { requirePermission } = require('../src/middlewares/authMiddleware');
 const { extractDocumentContent, saveUploadedDocument } = require('../src/services/bookService');
 const { validatePaymentDetails } = require('../src/services/orderService');
+const { calculateRoyaltySplit } = require('../src/services/royaltyService');
 const { generateCaptcha } = require('../src/services/authService');
 const { calculateCouponDiscount } = require('../src/services/couponService');
 const {
@@ -229,6 +230,18 @@ test('saveUploadedDocument rechaza formatos distintos a PDF y DOCX', async () =>
   );
 });
 
+test('calculateRoyaltySplit reparte correctamente porcentaje de proveedor y comision de libreria', () => {
+  const split = calculateRoyaltySplit(50000, 80);
+  assert.equal(split.valor_bruto, 50000);
+  assert.equal(split.porcentaje_proveedor, 80);
+  assert.equal(split.monto_proveedor, 40000);
+  assert.equal(split.comision_libreria, 10000);
+
+  const customSplit = calculateRoyaltySplit(25000, 70);
+  assert.equal(customSplit.monto_proveedor, 17500);
+  assert.equal(customSplit.comision_libreria, 7500);
+});
+
 test('openApiSpec define version 3.0.3 y documenta endpoints principales', () => {
   assert.equal(openApiSpec.openapi, '3.0.3');
   assert.ok(openApiSpec.paths['/books']);
@@ -237,6 +250,9 @@ test('openApiSpec define version 3.0.3 y documenta endpoints principales', () =>
   assert.ok(openApiSpec.paths['/books/upload-document']);
   assert.ok(openApiSpec.paths['/books/extract-document']);
   assert.ok(openApiSpec.paths['/books/{id}/approval']);
+  assert.ok(openApiSpec.paths['/royalties/my']);
+  assert.ok(openApiSpec.paths['/royalties/publications/{bookId}/traceability']);
+  assert.ok(openApiSpec.paths['/royalties/admin/settlements']);
   assert.ok(openApiSpec.paths['/orders']);
   assert.ok(openApiSpec.paths['/coupons/validate']);
   assert.ok(openApiSpec.paths['/orders/reader/{bookId}/progress']);
