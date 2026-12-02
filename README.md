@@ -103,6 +103,15 @@ VIRTUAL_PUERTAS_DEL_SABER/
 ### Opción 2: GitHub Codespaces
 El repositorio incluye `.devcontainer/devcontainer.json`. Al abrir un Codespace, se levantan los contenedores automáticamente y el puerto `3000` expone tanto la API como el frontend.
 
+### Opción 3: Despliegue en la nube (Frontend en Vercel + Backend en Render)
+1. **Base de datos MySQL compatible (ej. TiDB Cloud Serverless):** crea un clúster y una base `puertas_del_saber_db`. Al iniciar el backend por primera vez, si la base de datos está vacía, ejecutará automáticamente `backend/database/init.sql` y las migraciones de `schemaUpgrade.js`.
+2. **Backend en Render (`Web Service`):**
+   - **Root Directory:** `backend` · **Build:** `npm install` · **Start:** `npm start`
+   - Variables: `NODE_ENV=production`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSL=true`, `JWT_SECRET`, `CORS_ORIGIN=https://tu-frontend.vercel.app`.
+3. **Frontend en Vercel (`Other` / sitio estático):**
+   - **Root Directory:** `frontend` (sin comando de build).
+   - Configura `PRODUCTION_BACKEND_ORIGIN` en `frontend/js/api.js` con la URL pública de Render (ej. `https://danzara-api.onrender.com`), haz `commit` y `push`.
+
 ---
 
 ## Pruebas automatizadas

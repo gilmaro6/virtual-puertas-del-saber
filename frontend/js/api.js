@@ -1,9 +1,30 @@
+// Para despliegue separado (Frontend en Vercel -> Backend en Render),
+// coloca aqui la URL publica de Render sin barra final, p. ej.: 'https://danzara-api.onrender.com'
+const PRODUCTION_BACKEND_ORIGIN = '';
+
 const isExternalStaticServer =
   (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
   window.location.port !== '3000';
 
-const API_BASE_URL = isExternalStaticServer ? 'http://localhost:3000/api' : '/api';
-const BACKEND_ORIGIN = isExternalStaticServer ? 'http://localhost:3000' : '';
+const isSameOriginHosted =
+  window.location.port === '3000' ||
+  window.location.hostname.endsWith('.app.github.dev') ||
+  window.location.hostname.endsWith('.githubpreview.dev') ||
+  window.location.hostname.endsWith('.onrender.com');
+
+const configuredRemoteOrigin = String(
+  (typeof window !== 'undefined' && window.DANZARA_BACKEND_ORIGIN) || PRODUCTION_BACKEND_ORIGIN || ''
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+const BACKEND_ORIGIN = isExternalStaticServer
+  ? 'http://localhost:3000'
+  : !isSameOriginHosted && configuredRemoteOrigin
+    ? configuredRemoteOrigin
+    : '';
+
+const API_BASE_URL = BACKEND_ORIGIN ? `${BACKEND_ORIGIN}/api` : '/api';
 
 function resolveAssetUrl(url) {
   if (!url) return '';

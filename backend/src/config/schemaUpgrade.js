@@ -1,6 +1,42 @@
 const fs = require('fs');
 const path = require('path');
-const { pool } = require('./database');
+const mysql = require('mysql2/promise');
+const { pool, buildConnectionConfig } = require('./database');
+
+async function tableExists(tableName) {
+  const [rows] = await pool.query(
+    `SELECT 1 FROM information_schema.TABLES
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
+     LIMIT 1`,
+    [tableName]
+  );
+  return rows.length > 0;
+}
+
+async function ensureBaseSchemaIfEmpty() {
+  const hasRoles = await tableExists('roles');
+  const hasBooks = await tableExists('libros');
+  if (hasRoles && hasBooks) {
+    return;
+  }
+
+  const initSqlPath = path.resolve(__dirname, '../../database/init.sql');
+  if (!fs.existsSync(initSqlPath)) {
+    throw new Error('No se encontro backend/database/init.sql para inicializar la base de datos.');
+  }
+
+  const rawSql = fs.readFileSync(initSqlPath, 'utf8');
+  const cloudSafeSql = rawSql
+    .replace(/CREATE\s+DATABASE\s+IF\s+NOT\s+EXISTS[\s\S]*?;/i, '')
+    .replace(/USE\s+puertas_del_saber_db\s*;/i, '');
+
+  const connection = await mysql.createConnection(buildConnectionConfig({ multipleStatements: true }));
+  try {
+    await connection.query(cloudSafeSql);
+  } finally {
+    await connection.end();
+  }
+}
 
 async function columnExists(tableName, columnName) {
   const [rows] = await pool.query(
@@ -20,6 +56,9 @@ async function ensureColumn(tableName, columnName, alterSql) {
 }
 
 async function ensureDatabaseUpgrades() {
+  // 0. Inicializar esquema base automaticamente si la base de datos esta vacia (ej. nube)
+  await ensureBaseSchemaIfEmpty();
+
   // 1. Tabla proveedores
   await pool.query(`
     CREATE TABLE IF NOT EXISTS proveedores (

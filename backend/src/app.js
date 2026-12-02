@@ -25,15 +25,32 @@ const app = express();
 // Confiar en proxy inverso (GitHub Codespaces / Nginx) para limitador de tasa e IP real
 app.set('trust proxy', 1);
 
-// Seguridad de cabeceras y CORS (permitir carga de imagenes de portadas desde otro puerto local)
+// Seguridad de cabeceras y CORS (soporta multiples origenes separados por coma para Vercel/local)
+const rawCorsOrigins = String(process.env.CORS_ORIGIN || '*').trim();
+const allowedCorsOrigins = rawCorsOrigins === '*'
+  ? '*'
+  : rawCorsOrigins
+      .split(',')
+      .map((origin) => origin.trim().replace(/\/+$/, ''))
+      .filter(Boolean);
+
 app.use(helmet({
   contentSecurityPolicy: false,
   crossOriginResourcePolicy: { policy: 'cross-origin' }
 }));
 app.use(
   cors({
-    origin: process.env.CORS_ORIGIN || '*',
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    origin: (origin, callback) => {
+      if (!origin || allowedCorsOrigins === '*') {
+        return callback(null, true);
+      }
+      const normalized = origin.replace(/\/+$/, '');
+      if (allowedCorsOrigins.includes(normalized)) {
+        return callback(null, true);
+      }
+      return callback(new Error('Origen no permitido por CORS'));
+    },
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization']
   })
 );
