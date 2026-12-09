@@ -1557,6 +1557,25 @@ function clearPendingMpOrder() {
   localStorage.removeItem('pds_pending_mp_order');
 }
 
+function formatMpRejectionReason(statusDetail) {
+  const code = String(statusDetail || '').toLowerCase();
+  const reasons = {
+    cc_rejected_insufficient_amount: 'La tarjeta no cuenta con fondos suficientes para completar la compra.',
+    cc_rejected_bad_filled_security_code: 'El código de seguridad (CVV) ingresado no es válido.',
+    cc_rejected_bad_filled_date: 'La fecha de vencimiento de la tarjeta no es válida.',
+    cc_rejected_bad_filled_card_number: 'El número de tarjeta ingresado no es válido.',
+    cc_rejected_bad_filled_other: 'Algunos datos del medio de pago están incompletos o no coinciden.',
+    cc_rejected_call_for_authorize: 'Tu entidad financiera requiere autorización previa para aprobar este pago.',
+    cc_rejected_card_disabled: 'La tarjeta no se encuentra habilitada para compras en línea.',
+    cc_rejected_duplicated_payment: 'Se detectó un pago reciente por el mismo monto. Verifica tu historial antes de reintentar.',
+    cc_rejected_high_risk: 'Por seguridad, la transacción no pudo ser autorizada por la pasarela de pagos.',
+    cc_rejected_max_attempts: 'Se alcanzó el límite de intentos permitidos con esta tarjeta.',
+    cc_rejected_other_reason: 'La entidad financiera no autorizó la transacción.',
+    cancelled_by_user: 'El proceso de pago fue cancelado antes de completarse.'
+  };
+  return reasons[code] || 'No fue posible autorizar el pago con el medio seleccionado.';
+}
+
 async function handleVerifiedMpResult(verified, { silentPending = false, alertTarget = null } = {}) {
   const ord = verified?.order;
   if (verified?.gateway_status === 'approved' && ord) {
@@ -1587,12 +1606,36 @@ async function handleVerifiedMpResult(verified, { silentPending = false, alertTa
     const waitingActions = document.getElementById('mpWaitingActions');
     if (overlay) overlay.classList.add('d-none');
     if (waitingActions) waitingActions.classList.add('d-none');
+
+    const checkoutModalEl = document.getElementById('checkoutModal');
+    const checkoutModalInst = checkoutModalEl ? bootstrap.Modal.getInstance(checkoutModalEl) : null;
+    if (checkoutModalInst) checkoutModalInst.hide();
+
     await Promise.all([loadCart(), loadBooks(), refreshClientLibraryBadge()]);
-    showAlert(
-      `<strong>Pago no completado en Mercado Pago:</strong> la transaccion fue rechazada o cancelada. Tu carrito permanece guardado para intentarlo nuevamente.`,
-      'danger',
-      alertTarget
-    );
+
+    const reasonText = formatMpRejectionReason(verified?.status_detail);
+    const refText = ord?.pago?.referencia_transaccion
+      ? `<br><span class="small text-muted">Referencia: <strong>${ord.pago.referencia_transaccion}</strong></span>`
+      : '';
+
+    const msgEl = document.getElementById('orderRejectedMessage');
+    const detEl = document.getElementById('orderRejectedDetails');
+    if (msgEl && detEl) {
+      msgEl.innerHTML = `${reasonText}${ord ? `<br><span class="small text-muted">Orden: <strong>${ord.numero_orden}</strong></span>` : ''}${refText}`;
+      detEl.innerHTML = `
+        <div class="d-flex align-items-start gap-2">
+          <i class="bi bi-shield-check text-success mt-1"></i>
+          <div>No se realizó ningún cargo a tu medio de pago. Tus libros siguen guardados en el carrito para que puedas intentarlo nuevamente con otro método de pago.</div>
+        </div>
+      `;
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('orderRejectedModal')).show();
+    } else {
+      showAlert(
+        `<strong>Pago no completado en Mercado Pago:</strong> ${reasonText} Tu carrito permanece guardado para intentarlo nuevamente.`,
+        'danger',
+        alertTarget
+      );
+    }
     return 'rejected';
   }
 
@@ -1604,6 +1647,14 @@ async function handleVerifiedMpResult(verified, { silentPending = false, alertTa
     );
   }
   return verified?.gateway_status || 'pending';
+}
+
+const retryRejectedPaymentBtn = document.getElementById('retryRejectedPaymentBtn');
+if (retryRejectedPaymentBtn) {
+  retryRejectedPaymentBtn.addEventListener('click', () => {
+    bootstrap.Modal.getInstance(document.getElementById('orderRejectedModal'))?.hide();
+    document.getElementById('openCheckoutModalBtn')?.click();
+  });
 }
 
 async function pollActiveMpOrder(manualTrigger = false) {

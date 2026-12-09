@@ -350,7 +350,7 @@ async function runVerification() {
       });
       assert.equal(provDispatchUnpaid.status, 400);
 
-      // Cancelar/rechazar orden pendiente y comprobar liberacion de cupon + estado CANCELADO
+      // Cancelar/rechazar orden pendiente y comprobar liberacion de cupon + estado CANCELADO + idempotencia
       const rejectRet = await req('/orders/checkout/mercadopago/verify', {
         method: 'POST',
         headers: { Authorization: `Bearer ${client.token}` },
@@ -359,6 +359,17 @@ async function runVerification() {
       assert.equal(rejectRet.status, 200);
       assert.equal(rejectRet.body.data.gateway_status, 'rejected');
       assert.equal(rejectRet.body.data.order.estado, 'CANCELADO');
+      const histCountAfterReject = (rejectRet.body.data.order.historial_estados || []).length;
+
+      // Segunda verificacion sobre la misma orden CANCELADA debe ser idempotente (sin duplicar historial)
+      const rejectRetAgain = await req('/orders/checkout/mercadopago/verify', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${client.token}` },
+        body: JSON.stringify({ order_id: mpCheckout.body.data.order_id, outcome: 'failure' })
+      });
+      assert.equal(rejectRetAgain.status, 200);
+      assert.equal(rejectRetAgain.body.data.gateway_status, 'rejected');
+      assert.equal((rejectRetAgain.body.data.order.historial_estados || []).length, histCountAfterReject);
     }
 
     // 4b. API-02: Flujo completo de porcentaje propuesto por proveedor vs aceptado por administrador

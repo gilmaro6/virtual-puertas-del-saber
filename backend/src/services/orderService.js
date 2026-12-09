@@ -656,6 +656,21 @@ async function verifyMercadoPagoOrder(
       return { verified: true, gateway_status: 'approved', status_detail: 'accredited', order: fullOrder };
     }
 
+    if (order.estado === 'CANCELADO') {
+      await connection.commit();
+      const fullOrder = await getOrderById(order.id, { id: order.usuario_id, permisos: [] });
+      let savedDetail = 'rejected';
+      try {
+        const parsed = typeof fullOrder.pago?.detalle_pago === 'string'
+          ? JSON.parse(fullOrder.pago.detalle_pago)
+          : fullOrder.pago?.detalle_pago;
+        if (parsed?.status_detail) savedDetail = parsed.status_detail;
+      } catch {
+        // Mantener valor por defecto si no hay JSON parseable
+      }
+      return { verified: true, gateway_status: 'rejected', status_detail: savedDetail, order: fullOrder };
+    }
+
     if (!mpPayment) {
       if (outcome !== 'failure' && outcome !== 'cancelled') {
         await connection.commit();
