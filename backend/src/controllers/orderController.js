@@ -11,7 +11,7 @@ async function createMercadoPagoCheckout(req, res, next) {
     const result = await orderService.createMercadoPagoCheckout(req.user.id, req.body, req.ip);
     res.status(201).json({
       status: 'ok',
-      message: 'Preferencia de pago generada en Mercado Pago Sandbox',
+      message: 'Preferencia de pago generada en Mercado Pago',
       data: result
     });
   } catch (error) {
@@ -94,6 +94,24 @@ async function listAllRentals(req, res, next) {
   try {
     const rentals = await orderService.listAllRentals(req.query);
     res.status(200).json({ status: 'ok', data: rentals });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function listProviderOrders(req, res, next) {
+  try {
+    const data = await orderService.listProviderOrders(req.user.id, req.query);
+    res.status(200).json({ status: 'ok', data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function updateProviderOrderStatus(req, res, next) {
+  try {
+    const order = await orderService.updateProviderOrderStatus(req.params.id, req.body, req.user.id, req.ip);
+    res.status(200).json({ status: 'ok', message: 'Estado del pedido actualizado por el proveedor', data: order });
   } catch (error) {
     next(error);
   }
@@ -231,6 +249,8 @@ module.exports = {
   getOrderInvoice,
   listAllOrders,
   listAllRentals,
+  listProviderOrders,
+  updateProviderOrderStatus,
   updateOrderStatus,
   returnRental,
   adjustInventory,

@@ -20,7 +20,7 @@ async function loadInvoice() {
         <td class="small">${item.isbn || 'N/A'}</td>
         <td>
           <div class="fw-semibold">${item.titulo}</div>
-          <small class="text-muted">${item.formato_nombre || item.formato} &middot; ${item.tipo_operacion}</small>
+          <small class="text-muted">${item.formato_elegido === 'FISICO' ? 'Físico (Envío)' : item.formato_elegido === 'DIGITAL' ? (item.tipo_operacion === 'ALQUILER' ? `Digital (Alquiler ${item.dias_alquiler_elegidos || 7} día(s))` : 'Digital (Acceso permanente en plataforma)') : (item.formato_nombre || item.formato)} &middot; ${item.tipo_operacion}</small>
         </td>
         <td class="text-center">${item.cantidad}</td>
         <td class="text-end">${formatCurrency(item.precio_unitario)}</td>

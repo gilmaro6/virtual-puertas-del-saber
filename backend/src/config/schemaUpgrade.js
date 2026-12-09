@@ -248,9 +248,61 @@ async function ensureDatabaseUpgrades() {
     "ALTER TABLE libros ADD COLUMN modalidad_oferta ENUM('VENTA', 'ALQUILER', 'VENTA_ALQUILER', 'COMPARTIDO') NOT NULL DEFAULT 'VENTA_ALQUILER' AFTER documento_ingreso"
   );
 
-  // 3. Columnas de trazabilidad en movimientos_inventario
+  // 3. Columnas de trazabilidad en movimientos_inventario y formato elegido por el cliente
   await ensureColumn('movimientos_inventario', 'proveedor_id', 'ALTER TABLE movimientos_inventario ADD COLUMN proveedor_id INT NULL AFTER libro_id');
   await ensureColumn('movimientos_inventario', 'documento_referencia', 'ALTER TABLE movimientos_inventario ADD COLUMN documento_referencia VARCHAR(60) NULL AFTER stock_nuevo');
+
+  const hadCartFormat = await columnExists('carrito_items', 'formato_elegido');
+  if (!hadCartFormat) {
+    await pool.query("ALTER TABLE carrito_items ADD COLUMN formato_elegido ENUM('FISICO', 'DIGITAL') NOT NULL DEFAULT 'DIGITAL' AFTER tipo_operacion");
+    await pool.query(`
+      UPDATE carrito_items ci
+      INNER JOIN libros l ON ci.libro_id = l.id
+      INNER JOIN formatos f ON l.formato_id = f.id
+      SET ci.formato_elegido = CASE WHEN f.codigo = 'FISICO' THEN 'FISICO' ELSE 'DIGITAL' END
+    `);
+  }
+
+  const [cartIdxRows] = await pool.query(
+    `SELECT INDEX_NAME FROM information_schema.STATISTICS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'carrito_items'
+     GROUP BY INDEX_NAME`
+  );
+  const cartIdxNames = new Set(cartIdxRows.map((r) => r.INDEX_NAME));
+  if (!cartIdxNames.has('uk_carrito_usuario_libro_tipo_fmt')) {
+    await pool.query(
+      'ALTER TABLE carrito_items ADD UNIQUE KEY uk_carrito_usuario_libro_tipo_fmt (usuario_id, libro_id, tipo_operacion, formato_elegido)'
+    );
+  }
+  if (cartIdxNames.has('uk_carrito_usuario_libro_tipo')) {
+    await pool.query('ALTER TABLE carrito_items DROP INDEX uk_carrito_usuario_libro_tipo');
+  }
+
+  const hadDetailFormat = await columnExists('detalle_pedidos', 'formato_elegido');
+  if (!hadDetailFormat) {
+    await pool.query("ALTER TABLE detalle_pedidos ADD COLUMN formato_elegido ENUM('FISICO', 'DIGITAL') NOT NULL DEFAULT 'DIGITAL' AFTER tipo_operacion");
+    await pool.query(`
+      UPDATE detalle_pedidos dp
+      INNER JOIN libros l ON dp.libro_id = l.id
+      INNER JOIN formatos f ON l.formato_id = f.id
+      SET dp.formato_elegido = CASE WHEN f.codigo = 'FISICO' THEN 'FISICO' ELSE 'DIGITAL' END
+    `);
+  }
+
+  const hadRentalFormat = await columnExists('prestamos_alquileres', 'formato_elegido');
+  if (!hadRentalFormat) {
+    await pool.query("ALTER TABLE prestamos_alquileres ADD COLUMN formato_elegido ENUM('FISICO', 'DIGITAL') NOT NULL DEFAULT 'DIGITAL' AFTER pedido_id");
+    await pool.query(`
+      UPDATE prestamos_alquileres pa
+      INNER JOIN libros l ON pa.libro_id = l.id
+      INNER JOIN formatos f ON l.formato_id = f.id
+      SET pa.formato_elegido = CASE WHEN f.codigo = 'FISICO' THEN 'FISICO' ELSE 'DIGITAL' END
+    `);
+  }
+
+  // Dias de alquiler elegidos por el cliente (calculo automatico tarifa_diaria * dias)
+  await ensureColumn('carrito_items', 'dias_alquiler_elegidos', 'ALTER TABLE carrito_items ADD COLUMN dias_alquiler_elegidos INT NULL DEFAULT NULL AFTER formato_elegido');
+  await ensureColumn('detalle_pedidos', 'dias_alquiler_elegidos', 'ALTER TABLE detalle_pedidos ADD COLUMN dias_alquiler_elegidos INT NULL DEFAULT NULL AFTER formato_elegido');
 
   // 4. Roles, permisos y segregacion estricta de ADMIN
   await pool.query(`

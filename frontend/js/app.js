@@ -59,6 +59,9 @@ function updateAuthUI() {
   const userMenu = document.getElementById('userMenu');
   const userNameBtn = document.getElementById('userNameBtn');
   const adminLink = document.getElementById('adminLink');
+  const providerPortalNavBtn = document.getElementById('providerPortalNavBtn');
+  const libraryNavBtn = document.getElementById('libraryNavBtn');
+  const heroLibraryBtn = document.getElementById('heroLibraryBtn');
   const cartBtn = document.getElementById('cartBtn');
   const myPubBtn = document.getElementById('openMyPublicationsBtn');
   const heroPubBtn = document.getElementById('heroPublishBtn');
@@ -78,22 +81,40 @@ function updateAuthUI() {
     const canFav = canBuyOrRent || canReadDigital;
 
     adminLink.classList.toggle('d-none', !isAdminPanel);
+    if (providerPortalNavBtn) providerPortalNavBtn.classList.toggle('d-none', !canPublish);
+    if (libraryNavBtn) libraryNavBtn.classList.toggle('d-none', !canReadDigital);
+    if (heroLibraryBtn) heroLibraryBtn.classList.toggle('d-none', !canReadDigital);
     if (cartBtn) cartBtn.classList.toggle('d-none', !canBuyOrRent);
     if (myPubBtn) myPubBtn.classList.toggle('d-none', !canPublish);
     if (heroPubBtn) heroPubBtn.classList.toggle('d-none', !canPublish);
     if (favBtn) favBtn.classList.toggle('d-none', !canFav);
     if (libBtn) libBtn.classList.toggle('d-none', !canReadDigital && !canPublish);
     if (accBtn) accBtn.classList.toggle('d-none', !canBuyOrRent);
+    if (canPublish) {
+      refreshProviderOrdersBadge();
+    } else {
+      closeProviderPortal(false);
+    }
+    if (canReadDigital) {
+      refreshClientLibraryBadge();
+    } else {
+      closeClientLibrary(false);
+    }
   } else {
     authButtons.classList.remove('d-none');
     userMenu.classList.add('d-none');
     adminLink.classList.add('d-none');
+    if (providerPortalNavBtn) providerPortalNavBtn.classList.add('d-none');
+    if (libraryNavBtn) libraryNavBtn.classList.add('d-none');
+    if (heroLibraryBtn) heroLibraryBtn.classList.add('d-none');
     if (cartBtn) cartBtn.classList.remove('d-none');
     if (myPubBtn) myPubBtn.classList.add('d-none');
     if (heroPubBtn) heroPubBtn.classList.add('d-none');
     if (favBtn) favBtn.classList.add('d-none');
     if (libBtn) libBtn.classList.add('d-none');
     if (accBtn) accBtn.classList.add('d-none');
+    closeProviderPortal(false);
+    closeClientLibrary(false);
   }
 }
 
@@ -306,7 +327,7 @@ function getBookOfferPriceHtml(book) {
     return '<div class="small mb-2"><span class="badge bg-success-subtle text-success border"><i class="bi bi-shield-check"></i> Lectura compartida gratis</span></div>';
   }
   if (mod === 'ALQUILER') {
-    return `<div class="d-flex justify-content-between small mb-2"><span>Alquiler: <strong class="price-tag">${formatCurrency(book.precio_alquiler)}</strong></span><span class="badge bg-info-subtle text-dark">Solo Alquiler</span></div>`;
+    return `<div class="d-flex justify-content-between small mb-2"><span>Alquiler: <strong class="price-tag">${formatCurrency(book.precio_alquiler)}/día</strong></span><span class="badge bg-info-subtle text-dark">Hasta ${book.dias_alquiler || 30} días</span></div>`;
   }
   if (mod === 'VENTA') {
     return `<div class="d-flex justify-content-between small mb-2"><span>Compra: <strong class="price-tag">${formatCurrency(book.precio_venta)}</strong></span><span class="badge bg-primary-subtle text-primary">Solo Venta</span></div>`;
@@ -314,18 +335,28 @@ function getBookOfferPriceHtml(book) {
   return `
     <div class="d-flex justify-content-between small mb-2">
       <span>Compra: <strong class="price-tag">${formatCurrency(book.precio_venta)}</strong></span>
-      <span>Alquiler: <strong>${formatCurrency(book.precio_alquiler)}</strong></span>
+      <span>Alquiler: <strong>${formatCurrency(book.precio_alquiler)}/día</strong></span>
     </div>
   `;
 }
 
-function getBookActionButtonsHtml(book) {
+const booksCacheById = new Map();
+
+function formatChosenBadgeHtml(fmt) {
+  if (fmt === 'FISICO') {
+    return '<span class="badge bg-warning-subtle text-dark border ms-1"><i class="bi bi-box-seam"></i> Físico</span>';
+  }
+  return '<span class="badge bg-primary-subtle text-primary border ms-1"><i class="bi bi-cloud-check"></i> Digital</span>';
+}
+
+function getBookActionButtonsHtml(book, { inlineDetail = false } = {}) {
   const mod = book.modalidad_oferta || 'VENTA_ALQUILER';
   const safeTitle = String(book.titulo || '').replace(/'/g, "\\'");
   const user = getStoredUser();
   const canBuy = !user || hasUserPerm('COMPRAR_LIBROS');
   const canRent = !user || hasUserPerm('ALQUILAR_LIBROS');
   const canRead = !user || hasUserPerm('LEER_LIBROS_DIGITALES') || (user && book.publicado_por === user.id);
+  const actionFn = inlineDetail ? 'handleDetailBookAction' : 'handleBookAction';
 
   if (user && !canBuy && !canRent && mod !== 'COMPARTIDO') {
     return `
@@ -335,9 +366,7 @@ function getBookActionButtonsHtml(book) {
       <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Copiar enlace para compartir">
         <i class="bi bi-share"></i>
       </button>
-      <button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle">
-        <i class="bi bi-eye"></i>
-      </button>
+      ${inlineDetail ? '' : `<button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle"><i class="bi bi-eye"></i></button>`}
     `;
   }
 
@@ -355,72 +384,64 @@ function getBookActionButtonsHtml(book) {
       <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Copiar enlace para compartir">
         <i class="bi bi-share"></i>
       </button>
-      <button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle">
-        <i class="bi bi-eye"></i>
-      </button>
+      ${inlineDetail ? '' : `<button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle"><i class="bi bi-eye"></i></button>`}
     `;
   }
 
   if (mod === 'ALQUILER') {
     return `
       ${canRent ? `
-        <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'ALQUILER', true)">
+        <button class="btn btn-pds btn-sm flex-grow-1" onclick="${actionFn}('${book.id}', 'ALQUILER', true)">
           <i class="bi bi-journal-check"></i> Alquilar
         </button>
-        <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', 'ALQUILER', false)" title="Agregar alquiler al carrito">
+        <button class="btn btn-gold btn-sm" onclick="${actionFn}('${book.id}', 'ALQUILER', false)" title="Agregar alquiler al carrito">
           <i class="bi bi-cart-plus"></i>
         </button>
       ` : ''}
       <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Compartir">
         <i class="bi bi-share"></i>
       </button>
-      <button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle">
-        <i class="bi bi-eye"></i>
-      </button>
+      ${inlineDetail ? '' : `<button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle"><i class="bi bi-eye"></i></button>`}
     `;
   }
 
   if (mod === 'VENTA') {
     return `
       ${canBuy ? `
-        <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'COMPRA', true)">
+        <button class="btn btn-pds btn-sm flex-grow-1" onclick="${actionFn}('${book.id}', 'COMPRA', true)">
           <i class="bi bi-bag-check"></i> Comprar
         </button>
-        <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', 'COMPRA', false)" title="Agregar al carrito">
+        <button class="btn btn-gold btn-sm" onclick="${actionFn}('${book.id}', 'COMPRA', false)" title="Agregar al carrito">
           <i class="bi bi-cart-plus"></i>
         </button>
       ` : ''}
       <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Compartir">
         <i class="bi bi-share"></i>
       </button>
-      <button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle">
-        <i class="bi bi-eye"></i>
-      </button>
+      ${inlineDetail ? '' : `<button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle"><i class="bi bi-eye"></i></button>`}
     `;
   }
 
   return `
     ${canBuy ? `
-      <button class="btn btn-pds btn-sm flex-grow-1" onclick="addToCart('${book.id}', 'COMPRA', true)">
+      <button class="btn btn-pds btn-sm flex-grow-1" onclick="${actionFn}('${book.id}', 'COMPRA', true)">
         <i class="bi bi-bag-check"></i> Comprar
       </button>
     ` : ''}
     ${canRent ? `
-      <button class="btn btn-outline-primary btn-sm" onclick="addToCart('${book.id}', 'ALQUILER', true)">
+      <button class="btn btn-outline-primary btn-sm" onclick="${actionFn}('${book.id}', 'ALQUILER', true)">
         Alquilar
       </button>
     ` : ''}
     ${(canBuy || canRent) ? `
-      <button class="btn btn-gold btn-sm" onclick="addToCart('${book.id}', '${canBuy ? 'COMPRA' : 'ALQUILER'}', false)" title="Agregar al carrito y seguir viendo">
+      <button class="btn btn-gold btn-sm" onclick="${actionFn}('${book.id}', '${canBuy ? 'COMPRA' : 'ALQUILER'}', false)" title="Agregar al carrito y seguir viendo">
         <i class="bi bi-cart-plus"></i>
       </button>
     ` : ''}
     <button class="btn btn-outline-primary btn-sm" onclick="shareBook('${book.id}', '${safeTitle}')" title="Compartir">
       <i class="bi bi-share"></i>
     </button>
-    <button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle">
-      <i class="bi bi-eye"></i>
-    </button>
+    ${inlineDetail ? '' : `<button class="btn btn-outline-secondary btn-sm" onclick="openBookDetail('${book.id}')" title="Ver detalle"><i class="bi bi-eye"></i></button>`}
   `;
 }
 
@@ -438,6 +459,7 @@ async function loadBooks() {
   try {
     const res = await apiRequest(`/books?${params.toString()}`);
     const items = res.data.items || [];
+    items.forEach((b) => booksCacheById.set(b.id, b));
     const pagination = res.data.pagination || { total: items.length, page: 1, totalPages: 1 };
 
     resultsCount.textContent = pagination.total > 0
@@ -501,22 +523,6 @@ function getCurrentNetTotal() {
   return { desc, netTotal: Math.max(currentCartSubtotal - desc, 0) };
 }
 
-function updateInstallmentHint() {
-  const hintEl = document.getElementById('installmentHint');
-  const cuotasEl = document.getElementById('cardCuotas');
-  if (!hintEl || !cuotasEl) return;
-  const { netTotal } = getCurrentNetTotal();
-  const cuotas = Math.max(Number(cuotasEl.value) || 1, 1);
-  if (netTotal <= 0) {
-    hintEl.textContent = '';
-    return;
-  }
-  const perMonth = Math.round(netTotal / cuotas);
-  hintEl.textContent = cuotas === 1
-    ? `Pago unico de ${formatCurrency(netTotal)} sin intereses.`
-    : `${cuotas} cuotas estimadas de ${formatCurrency(perMonth)} / mes.`;
-}
-
 function updateCartTotalsUI() {
   const subtotalEl = document.getElementById('cartSubtotal');
   const discountRow = document.getElementById('cartDiscountRow');
@@ -552,8 +558,6 @@ function updateCartTotalsUI() {
   if (coTotal) coTotal.textContent = formatCurrency(netTotal);
   if (checkoutBtnAmount) checkoutBtnAmount.textContent = formatCurrency(netTotal);
   if (openCheckoutBtn) openCheckoutBtn.disabled = currentCartItems.length === 0;
-
-  updateInstallmentHint();
 }
 
 function clearAppliedCoupon() {
@@ -606,36 +610,249 @@ async function loadCart() {
     }
     updateCartTotalsUI();
 
-    container.innerHTML = items.map((item) => `
+    container.innerHTML = items.map((item) => {
+      const isRental = item.tipo_operacion === 'ALQUILER';
+      const isDigital = item.formato_elegido === 'DIGITAL';
+      const rentalDetail = isRental
+        ? `<div class="small text-primary mt-1"><i class="bi bi-calendar2-week"></i> ${item.dias_alquiler_elegidos || 7} día(s) &times; ${formatCurrency(item.tarifa_alquiler_dia || 0)}/día</div>`
+        : (isDigital ? '<div class="small text-success mt-1"><i class="bi bi-infinity"></i> Propiedad digital permanente en plataforma</div>' : '<div class="small text-muted mt-1"><i class="bi bi-truck"></i> Envío físico gestionado por el proveedor</div>');
+
+      const controlsHtml = isRental
+        ? `
+          <div class="input-group input-group-sm" style="width: 135px;">
+            <button class="btn btn-outline-secondary" onclick="changeCartRentalDays('${item.id}', ${(item.dias_alquiler_elegidos || 7) - 1}, ${item.max_dias_alquiler || 30})">-</button>
+            <input type="text" class="form-control text-center" value="${item.dias_alquiler_elegidos || 7} d" readonly>
+            <button class="btn btn-outline-secondary" onclick="changeCartRentalDays('${item.id}', ${(item.dias_alquiler_elegidos || 7) + 1}, ${item.max_dias_alquiler || 30})">+</button>
+          </div>
+        `
+        : isDigital
+          ? '<span class="badge bg-light text-secondary border">1 licencia digital</span>'
+          : `
+            <div class="input-group input-group-sm" style="width: 100px;">
+              <button class="btn btn-outline-secondary" onclick="changeCartQty('${item.id}', ${item.cantidad - 1})">-</button>
+              <input type="text" class="form-control text-center" value="${item.cantidad}" readonly>
+              <button class="btn btn-outline-secondary" onclick="changeCartQty('${item.id}', ${item.cantidad + 1})">+</button>
+            </div>
+          `;
+
+      return `
       <div class="card mb-2 border">
         <div class="card-body p-2">
           <div class="d-flex justify-content-between align-items-start">
             <div>
               <div class="fw-semibold small">${item.titulo}</div>
               <span class="badge bg-info-subtle text-dark">${item.tipo_operacion}</span>
-              <span class="small text-muted ms-1">${formatCurrency(item.precio_unitario)} c/u</span>
+              ${formatChosenBadgeHtml(item.formato_elegido)}
+              ${!isRental ? `<span class="small text-muted ms-1">${formatCurrency(item.precio_unitario)} c/u</span>` : ''}
+              ${rentalDetail}
             </div>
             <button class="btn btn-sm btn-link text-danger p-0" onclick="removeCartItem('${item.id}')">
               <i class="bi bi-trash"></i>
             </button>
           </div>
           <div class="d-flex justify-content-between align-items-center mt-2">
-            <div class="input-group input-group-sm" style="width: 100px;">
-              <button class="btn btn-outline-secondary" onclick="changeCartQty('${item.id}', ${item.cantidad - 1})">-</button>
-              <input type="text" class="form-control text-center" value="${item.cantidad}" readonly>
-              <button class="btn btn-outline-secondary" onclick="changeCartQty('${item.id}', ${item.cantidad + 1})">+</button>
-            </div>
+            ${controlsHtml}
             <strong class="small">${formatCurrency(item.subtotal)}</strong>
           </div>
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   } catch (error) {
     container.innerHTML = `<div class="alert alert-danger">${error.message}</div>`;
   }
 }
 
-async function addToCart(bookId, tipo, openCart = false) {
+function openFormatPickerModal(book, tipo, openCart = false) {
+  const modalEl = document.getElementById('formatPickerModal');
+  const titleEl = document.getElementById('formatPickerBookTitle');
+  const subtitleEl = document.getElementById('formatPickerSubtitle');
+  const optionsEl = document.getElementById('formatPickerOptions');
+  if (!modalEl || !optionsEl) {
+    addToCart(book.id, tipo, openCart, Number(book.stock_fisico) > 0 ? 'FISICO' : 'DIGITAL');
+    return;
+  }
+
+  const price = tipo === 'ALQUILER' ? book.precio_alquiler : book.precio_venta;
+  const stock = Number(book.stock_fisico) || 0;
+  const hasStock = stock > 0;
+  titleEl.textContent = book.titulo;
+  subtitleEl.textContent = `${tipo === 'ALQUILER' ? 'Alquiler' : 'Compra'} · ${formatCurrency(price)}`;
+
+  optionsEl.innerHTML = `
+    <div class="col-6">
+      <button type="button" class="btn btn-outline-primary w-100 h-100 p-3 text-start d-flex flex-column justify-content-between" id="pickFormatDigitalBtn">
+        <div>
+          <div class="fs-3 text-primary mb-1"><i class="bi bi-cloud-check-fill"></i></div>
+          <div class="fw-bold">Compra Digital</div>
+          <div class="small text-muted mt-1">Tuyo sin límite de días. Lectura exclusiva dentro de <strong>Mi Biblioteca Digital</strong> (sin envío físico).</div>
+        </div>
+        <div class="mt-2 pt-2 border-top small fw-semibold text-primary">Elegir Digital permanente &rarr;</div>
+      </button>
+    </div>
+    <div class="col-6">
+      <button type="button" class="btn btn-outline-dark w-100 h-100 p-3 text-start d-flex flex-column justify-content-between" id="pickFormatPhysicalBtn" ${hasStock ? '' : 'disabled'}>
+        <div>
+          <div class="fs-3 text-warning mb-1"><i class="bi bi-box-seam-fill"></i></div>
+          <div class="fw-bold">Compra Física</div>
+          <div class="small text-muted mt-1">${hasStock ? `Ejemplar físico preparado y enviado por el proveedor con seguimiento en vivo. Stock: ${stock}.` : 'Sin stock físico disponible actualmente.'}</div>
+        </div>
+        <div class="mt-2 pt-2 border-top small fw-semibold ${hasStock ? 'text-dark' : 'text-danger'}">${hasStock ? 'Elegir Físico con envío &rarr;' : 'Agotado'}</div>
+      </button>
+    </div>
+  `;
+
+  const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+  document.getElementById('pickFormatDigitalBtn').onclick = async () => {
+    modal.hide();
+    await addToCart(book.id, tipo, openCart, 'DIGITAL');
+  };
+  const physBtn = document.getElementById('pickFormatPhysicalBtn');
+  if (physBtn && hasStock) {
+    physBtn.onclick = async () => {
+      modal.hide();
+      await addToCart(book.id, tipo, openCart, 'FISICO');
+    };
+  }
+  modal.show();
+}
+
+function openRentalDaysModal(book, openCart = true, explicitFormat = null) {
+  const modalEl = document.getElementById('rentalDaysModal');
+  if (!modalEl) {
+    addToCart(book.id, 'ALQUILER', openCart, explicitFormat || (book.formato === 'FISICO' ? 'FISICO' : 'DIGITAL'), 7);
+    return;
+  }
+
+  const chosenFormat = explicitFormat || (book.formato === 'FISICO' ? 'FISICO' : 'DIGITAL');
+  const dailyRate = Number(book.precio_alquiler) || 0;
+  const maxDays = Math.max(Number(book.dias_alquiler) || 30, 1);
+  const defaultDays = Math.min(7, maxDays);
+
+  document.getElementById('rentalBookTitle').textContent = book.titulo;
+  document.getElementById('rentalFormatInfo').innerHTML = chosenFormat === 'FISICO'
+    ? '<span class="badge bg-warning-subtle text-dark border"><i class="bi bi-box-seam"></i> Alquiler Físico</span>'
+    : '<span class="badge bg-primary-subtle text-primary border"><i class="bi bi-cloud-check"></i> Alquiler Digital · Visor Seguro</span>';
+  document.getElementById('rentalDailyRateLabel').textContent = `${formatCurrency(dailyRate)} COP por día · Hasta ${maxDays} días`;
+  document.getElementById('rentalMaxDaysLabel').textContent = `días (máx. ${maxDays})`;
+
+  const thumbEl = document.getElementById('rentalBookThumb');
+  if (thumbEl) {
+    thumbEl.innerHTML = book.portada_url
+      ? `<img src="${resolveAssetUrl(book.portada_url)}" alt="${book.titulo}" style="width: 56px; height: 76px; object-fit: cover; border-radius: 0.4rem;" class="border">`
+      : '<div class="d-flex align-items-center justify-content-center bg-light border rounded" style="width: 56px; height: 76px;"><i class="bi bi-book text-muted fs-4"></i></div>';
+  }
+
+  const daysInput = document.getElementById('rentalDaysInput');
+  daysInput.min = '1';
+  daysInput.max = String(maxDays);
+  daysInput.value = String(defaultDays);
+
+  const presets = [3, 7, 15, 30].filter((d) => d <= maxDays);
+  if (presets.length === 0) presets.push(maxDays);
+  const presetBox = document.getElementById('rentalPresetBtns');
+  presetBox.innerHTML = presets.map((d) => `
+    <button type="button" class="btn btn-outline-primary btn-sm rental-preset-btn ${d === defaultDays ? 'active' : ''}" data-days="${d}">
+      ${d} días
+    </button>
+  `).join('');
+
+  const updateCalculation = () => {
+    let d = Math.floor(Number(daysInput.value) || 1);
+    if (d < 1) d = 1;
+    if (d > maxDays) d = maxDays;
+    const total = Math.round(dailyRate * d);
+    const expDate = new Date();
+    expDate.setDate(expDate.getDate() + d);
+
+    document.getElementById('rentalSummaryRate').textContent = `${formatCurrency(dailyRate)} / día`;
+    document.getElementById('rentalSummaryDays').textContent = `${d} ${d === 1 ? 'día' : 'días'}`;
+    document.getElementById('rentalSummaryExpiry').textContent = expDate.toLocaleDateString('es-CO', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric'
+    });
+    document.getElementById('rentalSummaryTotal').textContent = formatCurrency(total);
+    document.getElementById('confirmRentalDaysBtn').innerHTML =
+      `<i class="bi bi-cart-check me-1"></i> Confirmar alquiler (${d} ${d === 1 ? 'día' : 'días'}) &middot; ${formatCurrency(total)}`;
+
+    presetBox.querySelectorAll('.rental-preset-btn').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.days) === d);
+    });
+  };
+
+  daysInput.oninput = updateCalculation;
+  presetBox.querySelectorAll('.rental-preset-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      daysInput.value = btn.dataset.days;
+      updateCalculation();
+    });
+  });
+
+  updateCalculation();
+
+  const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+  document.getElementById('confirmRentalDaysBtn').onclick = async () => {
+    let chosenDays = Math.floor(Number(daysInput.value) || defaultDays);
+    if (chosenDays < 1 || chosenDays > maxDays) {
+      showAlert(`Elige entre 1 y ${maxDays} días de alquiler.`, 'warning');
+      return;
+    }
+    modal.hide();
+    await addToCart(book.id, 'ALQUILER', openCart, chosenFormat, chosenDays);
+  };
+  modal.show();
+}
+
+async function handleBookAction(bookId, tipo, openCart = false) {
+  if (!getToken()) {
+    new bootstrap.Modal(document.getElementById('authModal')).show();
+    return;
+  }
+  let book = booksCacheById.get(bookId);
+  if (!book) {
+    try {
+      const res = await apiRequest(`/books/${bookId}`);
+      book = res.data;
+      booksCacheById.set(bookId, book);
+    } catch (error) {
+      showAlert(error.message, 'danger');
+      return;
+    }
+  }
+  if (tipo === 'ALQUILER') {
+    const rentalFormat = book.formato === 'FISICO' ? 'FISICO' : 'DIGITAL';
+    openRentalDaysModal(book, openCart, rentalFormat);
+    return;
+  }
+  if (book.formato === 'AMBOS') {
+    openFormatPickerModal(book, tipo, openCart);
+    return;
+  }
+  const formatoElegido = book.formato === 'FISICO' ? 'FISICO' : 'DIGITAL';
+  await addToCart(bookId, tipo, openCart, formatoElegido);
+}
+
+async function handleDetailBookAction(bookId, tipo, openCart = false) {
+  const book = booksCacheById.get(bookId);
+  if (tipo === 'ALQUILER' && book) {
+    const detailModal = bootstrap.Modal.getInstance(document.getElementById('bookDetailModal'));
+    if (detailModal) detailModal.hide();
+    const rentalFormat = book.formato === 'FISICO' ? 'FISICO' : 'DIGITAL';
+    openRentalDaysModal(book, openCart, rentalFormat);
+    return;
+  }
+  const selectedRadio = document.querySelector('input[name="detailChosenFormat"]:checked');
+  let formatoElegido = selectedRadio ? selectedRadio.value : null;
+  if (!formatoElegido && book) {
+    formatoElegido = book.formato === 'FISICO' ? 'FISICO' : 'DIGITAL';
+  }
+  const detailModal = bootstrap.Modal.getInstance(document.getElementById('bookDetailModal'));
+  if (detailModal && openCart) detailModal.hide();
+  await addToCart(bookId, tipo, openCart, formatoElegido);
+}
+
+async function addToCart(bookId, tipo, openCart = false, formatoElegido = null, diasAlquiler = null) {
   if (!getToken()) {
     const modal = new bootstrap.Modal(document.getElementById('authModal'));
     modal.show();
@@ -643,16 +860,43 @@ async function addToCart(bookId, tipo, openCart = false) {
   }
 
   try {
+    const body = { libro_id: bookId, tipo_operacion: tipo, cantidad: 1 };
+    if (formatoElegido) body.formato_elegido = formatoElegido;
+    if (tipo === 'ALQUILER' && diasAlquiler) body.dias_alquiler = Number(diasAlquiler);
     await apiRequest('/cart', {
       method: 'POST',
-      body: JSON.stringify({ libro_id: bookId, tipo_operacion: tipo, cantidad: 1 })
+      body: JSON.stringify(body)
     });
     await loadCart();
     if (openCart) {
       bootstrap.Offcanvas.getOrCreateInstance(document.getElementById('cartOffcanvas')).show();
     } else {
-      showAlert('Libro agregado al carrito.', 'success');
+      const label = tipo === 'ALQUILER' && diasAlquiler
+        ? ` (Alquiler ${diasAlquiler} días)`
+        : formatoElegido === 'FISICO'
+          ? ' (Físico)'
+          : formatoElegido === 'DIGITAL'
+            ? ' (Digital permanente)'
+            : '';
+      showAlert(`Libro${label} agregado al carrito.`, 'success');
     }
+  } catch (error) {
+    showAlert(error.message, 'danger');
+  }
+}
+
+async function changeCartRentalDays(itemId, newDays, maxDays = 30) {
+  if (newDays < 1) return removeCartItem(itemId);
+  if (newDays > maxDays) {
+    showAlert(`El máximo permitido para este libro es de ${maxDays} días.`, 'warning');
+    return;
+  }
+  try {
+    await apiRequest(`/cart/${itemId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ dias_alquiler: newDays })
+    });
+    await loadCart();
   } catch (error) {
     showAlert(error.message, 'danger');
   }
@@ -691,7 +935,35 @@ async function openBookDetail(bookId) {
   try {
     const res = await apiRequest(`/books/${bookId}`);
     const book = res.data;
+    booksCacheById.set(book.id, book);
     titleEl.textContent = book.titulo;
+
+    const hasStock = Number(book.stock_fisico) > 0;
+    const formatSelectorHtml = book.modalidad_oferta === 'COMPARTIDO'
+      ? ''
+      : book.formato === 'AMBOS'
+        ? `
+          <div class="p-2 px-3 rounded border bg-light mb-3">
+            <div class="small fw-bold mb-2" style="color: var(--pds-primary);">
+              <i class="bi bi-layers text-primary me-1"></i> Formato para compra (el alquiler se configura por días):
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+              <div class="form-check form-check-inline m-0">
+                <input class="btn-check" type="radio" name="detailChosenFormat" id="detailFmtDigital" value="DIGITAL" checked>
+                <label class="btn btn-outline-primary btn-sm" for="detailFmtDigital">
+                  <i class="bi bi-cloud-check"></i> Digital (Permanente en plataforma)
+                </label>
+              </div>
+              <div class="form-check form-check-inline m-0">
+                <input class="btn-check" type="radio" name="detailChosenFormat" id="detailFmtFisico" value="FISICO" ${hasStock ? '' : 'disabled'}>
+                <label class="btn btn-outline-dark btn-sm" for="detailFmtFisico">
+                  <i class="bi bi-box-seam"></i> Físico (Envío proveedor · Stock: ${book.stock_fisico})
+                </label>
+              </div>
+            </div>
+          </div>
+        `
+        : `<input type="radio" name="detailChosenFormat" value="${book.formato === 'FISICO' ? 'FISICO' : 'DIGITAL'}" checked class="d-none">`;
 
     const reviewsHtml = (book.resenas || []).length > 0
       ? book.resenas.map((r) => `
@@ -714,8 +986,9 @@ async function openBookDetail(bookId) {
           <p class="mb-1"><strong>Origen / Proveedor:</strong> ${book.proveedor_nombre || 'Libreria Danzara'} ${book.documento_ingreso ? `<span class="text-muted small">(Doc: ${book.documento_ingreso})</span>` : ''}</p>
           <p class="mb-2"><strong>ISBN:</strong> ${book.isbn || 'N/A'} | <strong>Formato:</strong> ${book.formato} | <strong>Stock fisico:</strong> ${book.stock_fisico}</p>
           <p>${book.sinopsis || 'Sin descripcion disponible.'}</p>
+          ${formatSelectorHtml}
           <div class="d-flex flex-wrap gap-2 mt-2">
-            ${getBookActionButtonsHtml(book)}
+            ${getBookActionButtonsHtml(book, { inlineDetail: true })}
           </div>
         </div>
       </div>
@@ -1021,7 +1294,7 @@ async function openFavoritesModal() {
                   </div>
                 </div>
                 <div class="d-flex flex-column gap-1">
-                  <button class="btn btn-pds btn-sm" onclick="addToCart('${book.id}', 'COMPRA', true)" title="Comprar"><i class="bi bi-cart-plus"></i></button>
+                  <button class="btn btn-pds btn-sm" onclick="handleBookAction('${book.id}', 'COMPRA', true)" title="Comprar"><i class="bi bi-cart-plus"></i></button>
                   <button class="btn btn-outline-danger btn-sm" onclick="removeFavoriteFromModal('${book.id}')" title="Quitar"><i class="bi bi-heartbreak"></i></button>
                 </div>
               </div>
@@ -1045,11 +1318,11 @@ document.getElementById('openFavoritesBtn').addEventListener('click', (e) => {
   openFavoritesModal();
 });
 
-// --- Pasarela de Pagos Organizada ---
+// --- Pasarela de Pagos Oficial (Mercado Pago) ---
 
 function requiresPhysicalShipping() {
   return (currentCartItems || []).some(
-    (item) => item.formato === 'FISICO' || (item.formato === 'AMBOS' && item.tipo_operacion === 'COMPRA')
+    (item) => (item.formato_elegido || (item.formato === 'FISICO' ? 'FISICO' : 'DIGITAL')) === 'FISICO'
   );
 }
 
@@ -1057,8 +1330,6 @@ function updateCheckoutDeliveryUI() {
   const needsPhysical = requiresPhysicalShipping();
   const digitalNotice = document.getElementById('digitalDeliveryNotice');
   const physicalBox = document.getElementById('physicalShippingBox');
-  const cashBtn = document.getElementById('payMethodCashBtn');
-  const cashSub = document.getElementById('cashMethodSubtitle');
   const addrInput = document.getElementById('shippingAddress');
   const cityInput = document.getElementById('shippingCity');
 
@@ -1066,35 +1337,6 @@ function updateCheckoutDeliveryUI() {
   if (physicalBox) physicalBox.classList.toggle('d-none', !needsPhysical);
   if (addrInput) addrInput.required = needsPhysical;
   if (cityInput) cityInput.required = needsPhysical;
-
-  if (cashBtn) {
-    cashBtn.disabled = !needsPhysical;
-    cashBtn.style.opacity = needsPhysical ? '1' : '0.55';
-    if (cashSub) {
-      cashSub.textContent = needsPhysical ? 'Efectivo al recibir' : 'Solo envios fisicos';
-    }
-    if (!needsPhysical && document.getElementById('paymentMethod').value === 'EFECTIVO') {
-      selectPaymentMethod('MERCADOPAGO');
-    }
-  }
-}
-
-function selectPaymentMethod(method) {
-  if (method === 'EFECTIVO' && !requiresPhysicalShipping()) {
-    method = 'MERCADOPAGO';
-  }
-  document.getElementById('paymentMethod').value = method;
-
-  document.querySelectorAll('.pay-slide-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.method === method);
-  });
-
-  const mpPanel = document.getElementById('paymentFieldsMercadoPago');
-  if (mpPanel) mpPanel.classList.toggle('d-none', method !== 'MERCADOPAGO');
-  document.getElementById('paymentFieldsCard').classList.toggle('d-none', method !== 'TARJETA');
-  document.getElementById('paymentFieldsPse').classList.toggle('d-none', method !== 'PSE');
-  document.getElementById('paymentFieldsTransfer').classList.toggle('d-none', method !== 'TRANSFERENCIA');
-  document.getElementById('paymentFieldsCash').classList.toggle('d-none', method !== 'EFECTIVO');
 }
 
 function renderCheckoutSummary() {
@@ -1105,7 +1347,7 @@ function renderCheckoutSummary() {
     <div class="d-flex justify-content-between align-items-center gap-2 py-2 border-bottom small">
       <div class="min-w-0">
         <div class="fw-semibold text-truncate">${item.titulo}</div>
-        <div class="text-muted">${item.tipo_operacion} &middot; Cant: ${item.cantidad}</div>
+        <div class="text-muted">${item.tipo_operacion} ${formatChosenBadgeHtml(item.formato_elegido)} ${item.tipo_operacion === 'ALQUILER' && item.dias_alquiler_elegidos ? `&middot; ${item.dias_alquiler_elegidos} día(s)` : item.formato_elegido === 'DIGITAL' ? '&middot; Permanente' : `&middot; Cant: ${item.cantidad}`}</div>
       </div>
       <strong class="text-nowrap">${formatCurrency(item.subtotal)}</strong>
     </div>
@@ -1126,19 +1368,6 @@ document.getElementById('openCheckoutModalBtn').addEventListener('click', () => 
   }
 
   document.getElementById('checkoutAlert').innerHTML = '';
-  const user = getStoredUser();
-  if (user) {
-    const holderEl = document.getElementById('cardHolder');
-    const pseEmailEl = document.getElementById('pseEmail');
-    if (holderEl && !holderEl.value.trim()) {
-      holderEl.value = `${user.nombre || ''} ${user.apellido || ''}`.trim().toUpperCase();
-      document.getElementById('ccPreviewHolder').textContent = holderEl.value || 'NOMBRE DEL TITULAR';
-    }
-    if (pseEmailEl && !pseEmailEl.value.trim()) {
-      pseEmailEl.value = user.email || '';
-    }
-  }
-
   renderCheckoutSummary();
   const offcanvas = bootstrap.Offcanvas.getInstance(document.getElementById('cartOffcanvas'));
   if (offcanvas) offcanvas.hide();
@@ -1148,87 +1377,6 @@ document.getElementById('openCheckoutModalBtn').addEventListener('click', () => 
 document.getElementById('backToCartBtn').addEventListener('click', () => {
   bootstrap.Modal.getOrCreateInstance(document.getElementById('checkoutModal')).hide();
   bootstrap.Offcanvas.getOrCreateInstance(document.getElementById('cartOffcanvas')).show();
-});
-
-document.querySelectorAll('.pay-slide-btn').forEach((btn) => {
-  btn.addEventListener('click', () => selectPaymentMethod(btn.dataset.method));
-});
-
-// Interactividad en vivo de la tarjeta bancaria 3D
-document.getElementById('cardNumber').addEventListener('input', (e) => {
-  const digits = e.target.value.replace(/\D/g, '').slice(0, 16);
-  const formatted = digits.replace(/(\d{4})(?=\d)/g, '$1 ');
-  e.target.value = formatted;
-
-  const padded = digits.padEnd(16, '•').replace(/(.{4})(?=.)/g, '$1 ');
-  document.getElementById('ccPreviewNumber').textContent = padded;
-
-  const brandBadge = document.getElementById('ccBrandBadge');
-  if (digits.startsWith('4')) {
-    brandBadge.textContent = 'VISA';
-  } else if (digits.startsWith('5')) {
-    brandBadge.textContent = 'MASTERCARD';
-  } else if (digits.startsWith('3')) {
-    brandBadge.textContent = 'AMEX';
-  } else {
-    brandBadge.textContent = 'TARJETA';
-  }
-});
-
-document.getElementById('cardHolder').addEventListener('input', (e) => {
-  const val = e.target.value.trim().toUpperCase();
-  document.getElementById('ccPreviewHolder').textContent = val || 'NOMBRE DEL TITULAR';
-});
-
-document.getElementById('cardExp').addEventListener('input', (e) => {
-  const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
-  const formatted = digits.length >= 3 ? `${digits.slice(0, 2)}/${digits.slice(2)}` : digits;
-  e.target.value = formatted;
-  document.getElementById('ccPreviewExp').textContent = formatted || 'MM/AA';
-});
-
-document.getElementById('cardCuotas').addEventListener('change', updateInstallmentHint);
-
-function fillTestCard(number, holder, exp, cvv) {
-  const numInput = document.getElementById('cardNumber');
-  const holderInput = document.getElementById('cardHolder');
-  const expInput = document.getElementById('cardExp');
-  const cvvInput = document.getElementById('cardCvv');
-
-  numInput.value = number;
-  holderInput.value = holder;
-  expInput.value = exp;
-  cvvInput.value = cvv;
-
-  numInput.dispatchEvent(new Event('input'));
-  holderInput.dispatchEvent(new Event('input'));
-  expInput.dispatchEvent(new Event('input'));
-}
-
-document.getElementById('fillVisaTestBtn').addEventListener('click', () => {
-  const user = getStoredUser();
-  const name = user ? `${user.nombre} ${user.apellido}`.trim().toUpperCase() : 'CLIENTE PRUEBA VISA';
-  fillTestCard('4111111111114242', name, '1229', '123');
-});
-
-document.getElementById('fillMasterTestBtn').addEventListener('click', () => {
-  const user = getStoredUser();
-  const name = user ? `${user.nombre} ${user.apellido}`.trim().toUpperCase() : 'CLIENTE PRUEBA MASTER';
-  fillTestCard('5500000000005555', name, '1028', '456');
-});
-
-document.getElementById('copyBankAccountBtn').addEventListener('click', async () => {
-  const text = document.getElementById('bankAccountText').textContent.trim();
-  const btn = document.getElementById('copyBankAccountBtn');
-  try {
-    await navigator.clipboard.writeText(text);
-    btn.innerHTML = '<i class="bi bi-check-lg"></i> Copiado';
-    setTimeout(() => {
-      btn.innerHTML = '<i class="bi bi-clipboard"></i> Copiar cuenta';
-    }, 2000);
-  } catch {
-    showAlert(`Cuenta bancaria: ${text}`, 'info');
-  }
 });
 
 document.getElementById('applyCouponBtn').addEventListener('click', async () => {
@@ -1264,100 +1412,169 @@ document.getElementById('applyCouponBtn').addEventListener('click', async () => 
 
 document.getElementById('removeCouponBtn').addEventListener('click', clearAppliedCoupon);
 
-let pendingCardPayload = null;
-let currentThreeDsOtp = '';
+let activeMpPollTimer = null;
+let activeMpOrderId = null;
+let activeMpVerifyInFlight = false;
 
-async function finalizeOrderSubmission(payload) {
-  const checkoutAlert = document.getElementById('checkoutAlert');
+function stopMpPaymentPolling() {
+  if (activeMpPollTimer) {
+    clearInterval(activeMpPollTimer);
+    activeMpPollTimer = null;
+  }
+  activeMpOrderId = null;
+}
+
+function getPendingMpOrder() {
+  try {
+    const raw = localStorage.getItem('pds_pending_mp_order');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.order_id) return null;
+    if (parsed.created_at && Date.now() - Number(parsed.created_at) > 6 * 60 * 60 * 1000) {
+      localStorage.removeItem('pds_pending_mp_order');
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingMpOrder() {
+  localStorage.removeItem('pds_pending_mp_order');
+}
+
+async function handleVerifiedMpResult(verified, { silentPending = false, alertTarget = null } = {}) {
+  const ord = verified?.order;
+  if (verified?.gateway_status === 'approved' && ord) {
+    stopMpPaymentPolling();
+    clearPendingMpOrder();
+    const overlay = document.getElementById('checkoutProcessingOverlay');
+    const waitingActions = document.getElementById('mpWaitingActions');
+    if (overlay) overlay.classList.add('d-none');
+    if (waitingActions) waitingActions.classList.add('d-none');
+
+    const checkoutModalEl = document.getElementById('checkoutModal');
+    const checkoutModalInst = checkoutModalEl ? bootstrap.Modal.getInstance(checkoutModalEl) : null;
+    if (checkoutModalInst) checkoutModalInst.hide();
+
+    await Promise.all([loadCart(), loadBooks(), refreshClientLibraryBadge()]);
+
+    document.getElementById('orderSuccessMessage').innerHTML =
+      `Pago aprobado con <strong>Mercado Pago</strong>.<br>Pedido <strong>${ord.numero_orden}</strong> confirmado por <strong>${formatCurrency(ord.total)}</strong>${ord.pago?.referencia_transaccion ? `<br><span class="small text-muted">Transaccion: <strong>${ord.pago.referencia_transaccion}</strong></span>` : ''}`;
+    document.getElementById('orderSuccessInvoiceLink').href = `factura.html?orderId=${ord.id}`;
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('orderSuccessModal')).show();
+    return 'approved';
+  }
+
+  if (['rejected', 'cancelled', 'refunded', 'charged_back'].includes(verified?.gateway_status)) {
+    stopMpPaymentPolling();
+    clearPendingMpOrder();
+    const overlay = document.getElementById('checkoutProcessingOverlay');
+    const waitingActions = document.getElementById('mpWaitingActions');
+    if (overlay) overlay.classList.add('d-none');
+    if (waitingActions) waitingActions.classList.add('d-none');
+    await Promise.all([loadCart(), loadBooks(), refreshClientLibraryBadge()]);
+    showAlert(
+      `<strong>Pago no completado en Mercado Pago:</strong> la transaccion fue rechazada o cancelada. Tu carrito permanece guardado para intentarlo nuevamente.`,
+      'danger',
+      alertTarget
+    );
+    return 'rejected';
+  }
+
+  if (!silentPending && verified?.gateway_status && verified.gateway_status !== 'none') {
+    showAlert(
+      `Tu pago en Mercado Pago aun se encuentra pendiente de acreditacion. En cuanto se confirme se emitira tu factura automaticamente.`,
+      'warning',
+      alertTarget
+    );
+  }
+  return verified?.gateway_status || 'pending';
+}
+
+async function pollActiveMpOrder(manualTrigger = false) {
+  if (!activeMpOrderId || !getToken() || activeMpVerifyInFlight) return;
+  activeMpVerifyInFlight = true;
+  const verifyBtn = document.getElementById('verifyMpNowBtn');
+  if (manualTrigger && verifyBtn) {
+    verifyBtn.disabled = true;
+    verifyBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Verificando...';
+  }
+
+  try {
+    const verifyRes = await apiRequest('/orders/checkout/mercadopago/verify', {
+      method: 'POST',
+      body: JSON.stringify({ order_id: activeMpOrderId })
+    });
+    const outcome = await handleVerifiedMpResult(verifyRes.data || {}, {
+      silentPending: !manualTrigger,
+      alertTarget: manualTrigger ? document.getElementById('checkoutAlert') : null
+    });
+    if (manualTrigger && outcome === 'pending') {
+      const procSub = document.getElementById('processingSubtitle');
+      if (procSub) {
+        procSub.textContent = 'Aun no recibimos la confirmacion final de Mercado Pago. Completa el pago en la pestana abierta o vuelve a verificar en unos segundos.';
+      }
+    }
+  } catch (error) {
+    if (manualTrigger) {
+      showAlert(`No se pudo verificar el estado del pago: ${error.message}`, 'danger', document.getElementById('checkoutAlert'));
+    }
+  } finally {
+    activeMpVerifyInFlight = false;
+    if (manualTrigger && verifyBtn) {
+      verifyBtn.disabled = false;
+      verifyBtn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i> Ya completé el pago · Verificar ahora';
+    }
+  }
+}
+
+function startMpPaymentWaitingUI({ orderId, numeroOrden, checkoutUrl }) {
+  stopMpPaymentPolling();
+  activeMpOrderId = orderId;
+
   const overlay = document.getElementById('checkoutProcessingOverlay');
   const procTitle = document.getElementById('processingTitle');
   const procSub = document.getElementById('processingSubtitle');
+  const waitingActions = document.getElementById('mpWaitingActions');
+  const reopenLink = document.getElementById('reopenMpLink');
 
-  overlay.classList.remove('d-none');
-  procTitle.textContent = 'Aprobando transaccion...';
-  procSub.textContent = 'Registrando pedido, descontando inventario y generando factura FV-XXXX...';
-
-  try {
-    await new Promise((r) => setTimeout(r, 750));
-    const res = await apiRequest('/orders', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    });
-
-    overlay.classList.add('d-none');
-    clearAppliedCoupon();
-    document.getElementById('checkoutForm').reset();
-    document.getElementById('ccPreviewNumber').textContent = '•••• •••• •••• ••••';
-    document.getElementById('ccPreviewHolder').textContent = 'NOMBRE DEL TITULAR';
-    document.getElementById('ccPreviewExp').textContent = 'MM/AA';
-    document.getElementById('ccBrandBadge').textContent = 'TARJETA';
-    selectPaymentMethod('MERCADOPAGO');
-
-    bootstrap.Modal.getOrCreateInstance(document.getElementById('checkoutModal')).hide();
-    await loadCart();
-    await loadBooks();
-
-    const refInfo = res.data.pago && res.data.pago.referencia_transaccion
-      ? `<br><span class="small text-muted">Referencia: <strong>${res.data.pago.referencia_transaccion}</strong> · Metodo: <strong>${res.data.pago.metodo_pago}</strong></span>`
-      : '';
-    document.getElementById('orderSuccessMessage').innerHTML =
-      `Tu pedido <strong>${res.data.numero_orden}</strong> fue aprobado por <strong>${formatCurrency(res.data.total)}</strong>.${refInfo}`;
-    document.getElementById('orderSuccessInvoiceLink').href = `factura.html?orderId=${res.data.id}`;
-    new bootstrap.Modal(document.getElementById('orderSuccessModal')).show();
-  } catch (error) {
-    overlay.classList.add('d-none');
-    showAlert(error.message, 'danger', checkoutAlert);
+  if (reopenLink) reopenLink.href = checkoutUrl;
+  if (procTitle) procTitle.textContent = `Esperando confirmación de pago · ${numeroOrden}`;
+  if (procSub) {
+    procSub.textContent = 'Completa tu pago en la pestaña de Mercado Pago. Verificaremos automáticamente la aprobación para emitir tu factura al instante.';
   }
+  if (overlay) overlay.classList.remove('d-none');
+  if (waitingActions) waitingActions.classList.remove('d-none');
+
+  activeMpPollTimer = setInterval(() => {
+    pollActiveMpOrder(false);
+  }, 4000);
 }
 
-function openThreeDsChallenge(payload) {
-  pendingCardPayload = payload;
-  currentThreeDsOtp = String(Math.floor(100000 + Math.random() * 900000));
-
-  const rawNum = String(payload.datos_pago.numero_tarjeta || '').replace(/\D/g, '');
-  const brand = rawNum.startsWith('4')
-    ? 'Verified by VISA · 3D Secure'
-    : rawNum.startsWith('5')
-      ? 'Mastercard ID Check · 3D Secure'
-      : 'Verificacion Bancaria 3D Secure';
-
-  const { netTotal } = getCurrentNetTotal();
-  document.getElementById('threeDsBrandTitle').innerHTML = `<i class="bi bi-shield-lock-fill text-warning"></i> ${brand}`;
-  document.getElementById('threeDsMaskedCard').textContent = `•••• •••• •••• ${rawNum.slice(-4)}`;
-  document.getElementById('threeDsAmount').textContent = formatCurrency(netTotal);
-  document.getElementById('threeDsDemoOtp').textContent = currentThreeDsOtp;
-  document.getElementById('threeDsOtpInput').value = '';
-  document.getElementById('threeDsAlert').innerHTML = '';
-
-  bootstrap.Modal.getOrCreateInstance(document.getElementById('threeDsModal')).show();
+const verifyMpNowBtn = document.getElementById('verifyMpNowBtn');
+if (verifyMpNowBtn) {
+  verifyMpNowBtn.addEventListener('click', () => pollActiveMpOrder(true));
 }
 
-document.getElementById('autofillThreeDsBtn').addEventListener('click', () => {
-  document.getElementById('threeDsOtpInput').value = currentThreeDsOtp;
-});
+const cancelMpWaitBtn = document.getElementById('cancelMpWaitBtn');
+if (cancelMpWaitBtn) {
+  cancelMpWaitBtn.addEventListener('click', () => {
+    stopMpPaymentPolling();
+    const overlay = document.getElementById('checkoutProcessingOverlay');
+    const waitingActions = document.getElementById('mpWaitingActions');
+    if (overlay) overlay.classList.add('d-none');
+    if (waitingActions) waitingActions.classList.add('d-none');
+    const modal = bootstrap.Modal.getInstance(document.getElementById('checkoutModal'));
+    if (modal) modal.hide();
+  });
+}
 
-document.getElementById('confirmThreeDsBtn').addEventListener('click', async () => {
-  const entered = document.getElementById('threeDsOtpInput').value.trim();
-  if (entered !== currentThreeDsOtp) {
-    showAlert('Codigo 3D Secure incorrecto. Ingresa los 6 digitos de prueba.', 'danger', document.getElementById('threeDsAlert'));
-    return;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && activeMpOrderId) {
+    pollActiveMpOrder(false);
   }
-  bootstrap.Modal.getOrCreateInstance(document.getElementById('threeDsModal')).hide();
-  if (pendingCardPayload) {
-    const toSend = pendingCardPayload;
-    pendingCardPayload = null;
-    await finalizeOrderSubmission(toSend);
-  }
-});
-
-document.getElementById('rejectThreeDsBtn').addEventListener('click', () => {
-  pendingCardPayload = null;
-  bootstrap.Modal.getOrCreateInstance(document.getElementById('threeDsModal')).hide();
-  showAlert(
-    'Transaccion rechazada en verificacion 3D Secure por el banco emisor (simulacion). Puedes intentar con otra tarjeta o metodo de pago.',
-    'danger',
-    document.getElementById('checkoutAlert')
-  );
 });
 
 document.getElementById('checkoutForm').addEventListener('submit', async (e) => {
@@ -1370,7 +1587,6 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
     return;
   }
 
-  const metodo_pago = document.getElementById('paymentMethod').value;
   const needsPhysical = requiresPhysicalShipping();
   const direccion_envio = needsPhysical ? document.getElementById('shippingAddress').value.trim() : 'Entrega digital en plataforma';
   const ciudad = needsPhysical ? document.getElementById('shippingCity').value.trim() : 'Digital';
@@ -1381,136 +1597,60 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
     return;
   }
 
-  if (metodo_pago === 'MERCADOPAGO') {
-    const overlay = document.getElementById('checkoutProcessingOverlay');
-    const procTitle = document.getElementById('processingTitle');
-    const procSub = document.getElementById('processingSubtitle');
-    overlay.classList.remove('d-none');
-    procTitle.textContent = 'Conectando con Mercado Pago Sandbox...';
-    procSub.textContent = 'Creando orden pendiente y preferencia oficial de Checkout Pro en COP...';
+  const overlay = document.getElementById('checkoutProcessingOverlay');
+  const waitingActions = document.getElementById('mpWaitingActions');
+  const procTitle = document.getElementById('processingTitle');
+  const procSub = document.getElementById('processingSubtitle');
+  if (waitingActions) waitingActions.classList.add('d-none');
+  overlay.classList.remove('d-none');
+  procTitle.textContent = 'Conectando con Mercado Pago...';
+  procSub.textContent = 'Generando tu orden segura y preparando el portal oficial de pagos...';
 
-    try {
-      const returnPageUrl = `${window.location.origin}${window.location.pathname}`;
-      const res = await apiRequest('/orders/checkout/mercadopago', {
-        method: 'POST',
-        body: JSON.stringify({
-          metodo_pago: 'MERCADOPAGO',
-          codigo_cupon,
-          direccion_envio,
-          ciudad,
-          return_page_url: returnPageUrl
-        })
-      });
+  try {
+    const returnPageUrl = `${window.location.origin}${window.location.pathname}`;
+    const res = await apiRequest('/orders/checkout/mercadopago', {
+      method: 'POST',
+      body: JSON.stringify({
+        metodo_pago: 'MERCADOPAGO',
+        codigo_cupon,
+        direccion_envio,
+        ciudad,
+        return_page_url: returnPageUrl
+      })
+    });
 
-      clearAppliedCoupon();
-      procTitle.textContent = 'Redirigiendo a Mercado Pago Sandbox...';
-      procSub.textContent = `Orden ${res.data.numero_orden} creada. Abriendo pasarela oficial...`;
-      window.location.href = res.data.checkout_url;
-    } catch (error) {
-      overlay.classList.add('d-none');
-      showAlert(error.message, 'danger', checkoutAlert);
-    }
-    return;
-  }
-
-  if (metodo_pago === 'PSE') {
-    const banco = document.getElementById('pseBank').value;
-    const tipo_persona = document.getElementById('psePersonType').value;
-    const tipo_documento = document.getElementById('pseDocType').value;
-    const numero_documento = document.getElementById('pseDocNumber').value.trim();
-    const email_pse = document.getElementById('pseEmail').value.trim();
-
-    if (!banco || !numero_documento || !email_pse) {
-      showAlert('Selecciona tu entidad bancaria e ingresa documento y correo registrado en PSE.', 'warning', checkoutAlert);
-      return;
-    }
-
-    const bankUrls = {
-      Bancolombia: 'https://sucursalpersonas.transaccionesbancolombia.com/bancolombia/jump.jsp?cerrarSesion=true',
-      Davivienda: 'https://personas.davivienda.com/',
-      'Banco de Bogota': 'https://virtual.bancodebogota.co/',
-      'BBVA Colombia': 'https://personas.bbvanet.com.co/',
-      'Banco de Occidente': 'https://www.bancodeoccidente.com.co/',
-      Nequi: 'https://www.nequi.com.co/',
-      Daviplata: 'https://www.daviplata.com/'
-    };
-    const officialUrl = bankUrls[banco] || 'https://www.pse.com.co/persona';
-
-    const { netTotal } = getCurrentNetTotal();
-    sessionStorage.setItem('pds_pending_pse', JSON.stringify({
-      metodo_pago: 'PSE',
-      datos_pago: { banco, tipo_persona, tipo_documento, numero_documento, email_pse },
-      codigo_cupon,
-      direccion_envio,
-      ciudad,
-      net_total: netTotal,
-      items_count: currentCartItems.reduce((acc, it) => acc + it.cantidad, 0),
-      cus_preview: `CUS-${Math.floor(10000000 + Math.random() * 90000000)}`
+    clearAppliedCoupon();
+    localStorage.setItem('pds_pending_mp_order', JSON.stringify({
+      order_id: res.data.order_id,
+      numero_orden: res.data.numero_orden,
+      checkout_url: res.data.checkout_url,
+      created_at: Date.now()
     }));
 
-    // Abrir la pagina oficial de ingreso de la entidad bancaria en una nueva pestana
-    window.open(officialUrl, '_blank', 'noopener,noreferrer');
+    const isHttps = window.location.protocol === 'https:';
+    if (isHttps) {
+      procTitle.textContent = 'Redirigiendo a Mercado Pago...';
+      procSub.textContent = `Orden ${res.data.numero_orden} registrada. Abriendo pasarela oficial...`;
+      window.location.href = res.data.checkout_url;
+      return;
+    }
 
-    const overlay = document.getElementById('checkoutProcessingOverlay');
-    document.getElementById('processingTitle').textContent = `Abriendo portal oficial de ${banco}...`;
-    document.getElementById('processingSubtitle').textContent = 'Redirigiendo a pantalla de confirmacion de retorno PSE';
-    overlay.classList.remove('d-none');
-
-    setTimeout(() => {
-      window.location.href = 'pasarela-banco.html';
-    }, 600);
-    return;
+    const mpTab = window.open(res.data.checkout_url, '_blank');
+    if (mpTab) {
+      startMpPaymentWaitingUI({
+        orderId: res.data.order_id,
+        numeroOrden: res.data.numero_orden,
+        checkoutUrl: res.data.checkout_url
+      });
+    } else {
+      procTitle.textContent = 'Redirigiendo a Mercado Pago...';
+      procSub.textContent = `Orden ${res.data.numero_orden} registrada. Abriendo pasarela oficial...`;
+      window.location.href = res.data.checkout_url;
+    }
+  } catch (error) {
+    overlay.classList.add('d-none');
+    showAlert(error.message, 'danger', checkoutAlert);
   }
-
-  if (metodo_pago === 'TARJETA') {
-    const rawNum = document.getElementById('cardNumber').value.replace(/\s+/g, '');
-    const titular = document.getElementById('cardHolder').value.trim();
-    const expiracion = document.getElementById('cardExp').value.trim();
-    const cvv = document.getElementById('cardCvv').value.trim();
-    const cuotas = document.getElementById('cardCuotas').value;
-
-    if (!/^\d{13,19}$/.test(rawNum)) {
-      showAlert('Numero de tarjeta invalido (debe tener entre 13 y 19 digitos).', 'warning', checkoutAlert);
-      return;
-    }
-    if (!titular) {
-      showAlert('Ingresa el nombre del titular de la tarjeta.', 'warning', checkoutAlert);
-      return;
-    }
-    if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(expiracion)) {
-      showAlert('Fecha de expiracion invalida (usa formato MM/AA).', 'warning', checkoutAlert);
-      return;
-    }
-    if (!/^\d{3,4}$/.test(cvv)) {
-      showAlert('Codigo CVV invalido (3 o 4 digitos).', 'warning', checkoutAlert);
-      return;
-    }
-
-    openThreeDsChallenge({
-      metodo_pago: 'TARJETA',
-      datos_pago: { numero_tarjeta: rawNum, titular, expiracion, cvv, cuotas },
-      codigo_cupon,
-      direccion_envio,
-      ciudad
-    });
-    return;
-  }
-
-  let datos_pago = {};
-  if (metodo_pago === 'TRANSFERENCIA') {
-    datos_pago = {
-      banco_origen: document.getElementById('transferBank').value,
-      numero_comprobante: document.getElementById('transferRef').value
-    };
-  }
-
-  await finalizeOrderSubmission({
-    metodo_pago,
-    datos_pago,
-    codigo_cupon,
-    direccion_envio,
-    ciudad
-  });
 });
 
 async function handleReturnedPayment() {
@@ -1531,30 +1671,26 @@ async function handleReturnedPayment() {
           outcome: mpOutcome || mpStatus || null
         })
       });
-      await Promise.all([loadCart(), loadBooks()]);
-      const verified = verifyRes.data || {};
-      const ord = verified.order;
-
-      if (verified.gateway_status === 'approved' && ord) {
-        document.getElementById('orderSuccessMessage').innerHTML =
-          `Pago verificado con <strong>Mercado Pago Sandbox</strong>.<br>Pedido <strong>${ord.numero_orden}</strong> aprobado por <strong>${formatCurrency(ord.total)}</strong>${ord.pago?.referencia_transaccion ? `<br><span class="small text-muted">Transaccion: <strong>${ord.pago.referencia_transaccion}</strong></span>` : ''}`;
-        document.getElementById('orderSuccessInvoiceLink').href = `factura.html?orderId=${ord.id}`;
-        new bootstrap.Modal(document.getElementById('orderSuccessModal')).show();
-      } else if (['rejected', 'cancelled', 'refunded', 'charged_back'].includes(verified.gateway_status)) {
-        showAlert(
-          `<strong>Pago rechazado/cancelado en Mercado Pago Sandbox:</strong> estado <code>${verified.gateway_status}</code>${verified.status_detail ? ` (${verified.status_detail})` : ''}. Tu carrito permanece disponible para reintentar.`,
-          'danger'
-        );
-      } else {
-        showAlert(
-          `Tu pago en Mercado Pago se encuentra pendiente de confirmacion (${verified.gateway_status || 'pending'}).`,
-          'warning'
-        );
-      }
+      await handleVerifiedMpResult(verifyRes.data || {}, { silentPending: false });
     } catch (error) {
-      showAlert(`No se pudo verificar el retorno de Mercado Pago: ${error.message}`, 'danger');
+      showAlert(`No se pudo verificar el estado de tu pago en Mercado Pago: ${error.message}`, 'danger');
     }
     return;
+  }
+
+  if (getToken()) {
+    const pendingOrder = getPendingMpOrder();
+    try {
+      const verifyRes = await apiRequest('/orders/checkout/mercadopago/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          order_id: pendingOrder ? pendingOrder.order_id : null
+        })
+      });
+      await handleVerifiedMpResult(verifyRes.data || {}, { silentPending: true });
+    } catch {
+      // Verificacion silenciosa en segundo plano al cargar la tienda
+    }
   }
 
   const raw = sessionStorage.getItem('pds_payment_result');
@@ -1593,65 +1729,203 @@ async function handleReturnedPayment() {
   }
 }
 
-// --- Biblioteca e Historial ---
+// --- Biblioteca Digital Visual e Historial ---
 
-document.getElementById('openLibraryBtn').addEventListener('click', async (e) => {
-  e.preventDefault();
-  const body = document.getElementById('accountModalBody');
-  const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('accountModal'));
-  document.querySelector('#accountModal .modal-title').textContent = 'Mi Biblioteca Digital';
-  body.innerHTML = '<p class="text-muted">Cargando biblioteca...</p>';
-  modal.show();
+let cachedLibraryItems = [];
+let activeLibraryFilter = 'ALL';
 
+async function refreshClientLibraryBadge() {
+  if (!getToken() || !hasUserPerm('LEER_LIBROS_DIGITALES')) return;
   try {
     const res = await apiRequest('/orders/library/my');
     const items = res.data || [];
-    if (items.length === 0) {
-      body.innerHTML = '<div class="alert alert-light border text-center mb-0">Aun no tienes libros comprados o alquilados.</div>';
-      return;
+    cachedLibraryItems = items;
+    const badge = document.getElementById('navbarLibraryBadge');
+    if (badge) {
+      badge.textContent = items.length;
+      badge.classList.toggle('d-none', items.length === 0);
     }
+  } catch {
+    // Silencioso si no aplica
+  }
+}
 
-    body.innerHTML = `
-      <div class="row g-3">
-        ${items.map((item) => {
-          const pct = Math.min(Math.max(Math.round(Number(item.progreso_porcentaje) || 0), 0), 100);
-          return `
-          <div class="col-md-6">
-            <div class="card border h-100">
-              <div class="card-body d-flex flex-column justify-content-between gap-2">
-                <div class="d-flex justify-content-between align-items-start gap-2">
-                  <div>
-                    <h6 class="fw-bold mb-1">${item.titulo}</h6>
-                    <span class="badge bg-${item.tipo_acceso === 'COMPRA' ? 'primary' : item.tipo_acceso === 'PROPIO' ? 'dark' : 'info text-dark'}">${item.tipo_acceso}</span>
-                    <span class="badge bg-${item.estado_acceso === 'ACTIVO' ? 'success' : 'secondary'}">${item.estado_acceso}</span>
-                    ${item.fecha_vencimiento ? `<div class="small text-muted mt-1">Vence: ${formatDate(item.fecha_vencimiento)}</div>` : ''}
-                  </div>
-                  ${item.estado_acceso === 'ACTIVO' && item.tiene_contenido_digital
-                    ? `<a href="visor.html?bookId=${item.libro_id}" class="btn btn-pds btn-sm text-nowrap"><i class="bi bi-book-half"></i> ${pct > 0 ? 'Continuar' : 'Leer'}</a>`
-                    : '<span class="small text-muted">No disponible</span>'
-                  }
-                </div>
-                ${item.tiene_contenido_digital ? `
-                  <div>
-                    <div class="d-flex justify-content-between small text-muted mb-1">
-                      <span>Progreso de lectura</span>
-                      <span class="fw-semibold">${pct}%</span>
-                    </div>
-                    <div class="progress" style="height: 6px;">
-                      <div class="progress-bar" role="progressbar" style="width: ${pct}%; background-color: var(--pds-secondary);"></div>
-                    </div>
-                  </div>
-                ` : ''}
-              </div>
-            </div>
-          </div>
-        `;
-        }).join('')}
+function renderClientLibraryCards() {
+  const grid = document.getElementById('clientLibraryGrid');
+  const countLabel = document.getElementById('libraryCountLabel');
+  if (!grid) return;
+
+  let filtered = cachedLibraryItems;
+  if (activeLibraryFilter === 'COMPRA') {
+    filtered = cachedLibraryItems.filter((i) => i.tipo_acceso === 'COMPRA');
+  } else if (activeLibraryFilter === 'ALQUILER') {
+    filtered = cachedLibraryItems.filter((i) => i.tipo_acceso === 'ALQUILER');
+  } else if (activeLibraryFilter === 'READING') {
+    filtered = cachedLibraryItems.filter((i) => Number(i.progreso_porcentaje) > 0);
+  }
+
+  if (countLabel) {
+    countLabel.textContent = `${filtered.length} libro(s) en esta vista`;
+  }
+
+  if (filtered.length === 0) {
+    const emptyMsg = cachedLibraryItems.length === 0
+      ? 'Aún no tienes libros digitales adquiridos o alquilados. Explora el catálogo y elige edición Digital para leer al instante.'
+      : 'No hay libros en esta categoría con el filtro actual.';
+    grid.innerHTML = `
+      <div class="col-12">
+        <div class="text-center py-5 px-3 rounded border bg-light">
+          <i class="bi bi-book display-4 text-muted d-block mb-2"></i>
+          <h6 class="fw-bold mb-1" style="color: var(--pds-primary);">Tu estantería digital está lista</h6>
+          <p class="small text-muted mb-3">${emptyMsg}</p>
+          <button type="button" class="btn btn-pds btn-sm px-4" onclick="closeClientLibrary(false)">
+            <i class="bi bi-compass me-1"></i> Explorar catálogo
+          </button>
+        </div>
       </div>
     `;
-  } catch (error) {
-    body.innerHTML = `<div class="alert alert-danger">${error.message}</div>`;
+    return;
   }
+
+  grid.innerHTML = filtered.map((item) => {
+    const pct = Math.min(Math.max(Math.round(Number(item.progreso_porcentaje) || 0), 0), 100);
+    const isActive = item.estado_acceso === 'ACTIVO';
+    const canOpen = isActive && item.tiene_contenido_digital;
+    const typeLabel = item.tipo_acceso === 'COMPRA' ? 'Comprado' : item.tipo_acceso === 'PROPIO' ? 'Obra propia' : 'Alquilado';
+    const typeColor = item.tipo_acceso === 'COMPRA' ? 'primary' : item.tipo_acceso === 'PROPIO' ? 'dark' : 'info text-dark';
+
+    const coverHtml = item.portada_url
+      ? `<img src="${resolveAssetUrl(item.portada_url)}" alt="${item.titulo}" class="library-cover-img" onerror="this.outerHTML='<div class=\\'d-flex flex-column align-items-center justify-content-center h-100 text-white-50 p-3 text-center\\'><i class=\\'bi bi-journal-bookmark fs-1 mb-2\\'></i><span class=\\'small fw-semibold\\'>${item.titulo}</span></div>'">`
+      : `<div class="d-flex flex-column align-items-center justify-content-center h-100 text-white-50 p-3 text-center"><i class="bi bi-journal-bookmark fs-1 mb-2"></i><span class="small fw-semibold text-white">${item.titulo}</span></div>`;
+
+    return `
+      <div class="col-12 col-sm-6 col-md-4 col-xl-3">
+        <div class="library-book-card h-100 d-flex flex-column">
+          <div class="library-cover-box">
+            ${coverHtml}
+            <div class="library-cover-overlay"></div>
+            <span class="badge bg-${typeColor} library-badge-top-left shadow-sm">${typeLabel}</span>
+            <span class="badge bg-${isActive ? 'success' : 'secondary'} library-badge-top-right shadow-sm">${isActive ? 'Disponible' : 'Vencido'}</span>
+            ${item.tiene_contenido_digital ? `
+              <div class="library-progress-chip">
+                <div class="d-flex justify-content-between small mb-1" style="font-size: 0.72rem;">
+                  <span>Progreso de lectura</span>
+                  <strong>${pct}%</strong>
+                </div>
+                <div class="progress bg-white bg-opacity-25" style="height: 6px;">
+                  <div class="progress-bar bg-warning" role="progressbar" style="width: ${pct}%;"></div>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+          <div class="p-3 d-flex flex-column flex-grow-1">
+            <h6 class="fw-bold mb-1" style="color: var(--pds-primary);">${item.titulo}</h6>
+            <div class="small text-muted mb-2">${item.autor_nombre || 'Autor en catálogo Danzara'}</div>
+            ${item.tipo_acceso === 'COMPRA'
+              ? '<div class="small text-success mb-2"><i class="bi bi-infinity me-1"></i><strong>Acceso permanente</strong> · Solo lectura en plataforma</div>'
+              : item.fecha_vencimiento
+                ? `<div class="small text-muted mb-2"><i class="bi bi-calendar-event text-primary me-1"></i>Alquiler vigente hasta: <strong>${formatDate(item.fecha_vencimiento)}</strong></div>`
+                : ''}
+            <div class="mt-auto pt-2 border-top">
+              ${canOpen
+                ? `<a href="visor.html?bookId=${item.libro_id}" class="btn btn-pds btn-sm w-100 fw-semibold">
+                    <i class="bi bi-book-half me-1"></i> ${pct > 0 ? 'Continuar lectura' : 'Leer en Visor Seguro'}
+                  </a>`
+                : `<button type="button" class="btn btn-outline-secondary btn-sm w-100" disabled>
+                    <i class="bi bi-lock me-1"></i> ${!isActive ? 'Alquiler vencido' : 'Sin archivo digital'}
+                  </button>`
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function loadClientLibrary() {
+  const grid = document.getElementById('clientLibraryGrid');
+  if (!grid) return;
+  grid.innerHTML = '<div class="col-12 text-center text-muted py-5"><div class="spinner-border spinner-border-sm text-primary me-2"></div>Cargando tu biblioteca digital...</div>';
+
+  try {
+    const res = await apiRequest('/orders/library/my');
+    cachedLibraryItems = res.data || [];
+    const badge = document.getElementById('navbarLibraryBadge');
+    if (badge) {
+      badge.textContent = cachedLibraryItems.length;
+      badge.classList.toggle('d-none', cachedLibraryItems.length === 0);
+    }
+    renderClientLibraryCards();
+  } catch (error) {
+    grid.innerHTML = `<div class="col-12"><div class="alert alert-danger mb-0">${error.message}</div></div>`;
+  }
+}
+
+function closeClientLibrary(scrollTop = true) {
+  const libSection = document.getElementById('clientLibrarySection');
+  const catalogView = document.getElementById('catalogMainView');
+  if (!libSection || libSection.classList.contains('d-none')) return;
+
+  libSection.classList.add('d-none');
+  if (catalogView) catalogView.classList.remove('d-none');
+  if (scrollTop) window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function openClientLibraryView() {
+  if (!getToken()) {
+    new bootstrap.Modal(document.getElementById('authModal')).show();
+    return;
+  }
+  closeProviderPortal(false);
+  const catalogView = document.getElementById('catalogMainView');
+  const libSection = document.getElementById('clientLibrarySection');
+  if (catalogView) catalogView.classList.add('d-none');
+  if (libSection) libSection.classList.remove('d-none');
+  loadClientLibrary();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+document.getElementById('openLibraryBtn').addEventListener('click', (e) => {
+  e.preventDefault();
+  openClientLibraryView();
+});
+
+const libraryNavBtnEl = document.getElementById('libraryNavBtn');
+if (libraryNavBtnEl) {
+  libraryNavBtnEl.addEventListener('click', () => {
+    const libSection = document.getElementById('clientLibrarySection');
+    if (libSection && !libSection.classList.contains('d-none')) {
+      closeClientLibrary(true);
+    } else {
+      openClientLibraryView();
+    }
+  });
+}
+
+const heroLibraryBtnEl = document.getElementById('heroLibraryBtn');
+if (heroLibraryBtnEl) {
+  heroLibraryBtnEl.addEventListener('click', openClientLibraryView);
+}
+
+const closeClientLibraryBtnEl = document.getElementById('closeClientLibraryBtn');
+if (closeClientLibraryBtnEl) {
+  closeClientLibraryBtnEl.addEventListener('click', () => closeClientLibrary(true));
+}
+
+const refreshClientLibraryBtnEl = document.getElementById('refreshClientLibraryBtn');
+if (refreshClientLibraryBtnEl) {
+  refreshClientLibraryBtnEl.addEventListener('click', loadClientLibrary);
+}
+
+document.querySelectorAll('#libraryFilterPills [data-lib-filter]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    activeLibraryFilter = btn.dataset.libFilter || 'ALL';
+    document.querySelectorAll('#libraryFilterPills [data-lib-filter]').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+    });
+    renderClientLibraryCards();
+  });
 });
 
 document.getElementById('openAccountBtn').addEventListener('click', async (e) => {
@@ -1673,14 +1947,19 @@ document.getElementById('openAccountBtn').addEventListener('click', async (e) =>
           <tr>
             <td><strong>${o.numero_orden}</strong></td>
             <td>${formatDate(o.creado_en)}</td>
-            <td><span class="badge bg-primary">${o.estado}</span></td>
+            <td><span class="badge bg-${o.estado === 'PAGADO' || o.estado === 'ENTREGADO' ? 'success' : o.estado === 'CANCELADO' ? 'danger' : 'warning text-dark'}">${o.estado}</span></td>
             <td>${o.metodo_pago || '-'}</td>
             <td>${formatCurrency(o.total)}</td>
             <td>
-              <div class="d-flex gap-1">
-                <a href="factura.html?orderId=${o.id}" target="_blank" class="btn btn-sm btn-outline-primary" title="Ver factura">
-                  <i class="bi bi-receipt"></i> ${o.numero_factura || 'Ver'}
-                </a>
+              <div class="d-flex flex-wrap gap-1">
+                ${o.estado === 'PENDIENTE' && o.metodo_pago === 'MERCADOPAGO'
+                  ? `<button type="button" class="btn btn-sm btn-success" onclick="verifyPendingOrderFromHistory('${o.id}', this)" title="Verificar pago en Mercado Pago">
+                      <i class="bi bi-arrow-repeat"></i> Verificar pago
+                    </button>`
+                  : `<a href="factura.html?orderId=${o.id}" target="_blank" class="btn btn-sm btn-outline-primary" title="Ver factura">
+                      <i class="bi bi-receipt"></i> ${o.numero_factura || 'Ver'}
+                    </a>`
+                }
                 <button type="button" class="btn btn-sm btn-outline-secondary" onclick="openClientOrderTimeline('${o.id}')" title="Seguimiento">
                   <i class="bi bi-clock-history"></i>
                 </button>
@@ -1727,6 +2006,33 @@ document.getElementById('openAccountBtn').addEventListener('click', async (e) =>
     body.innerHTML = `<div class="alert alert-danger">${error.message}</div>`;
   }
 });
+
+async function verifyPendingOrderFromHistory(orderId, btnEl) {
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+  }
+  try {
+    const verifyRes = await apiRequest('/orders/checkout/mercadopago/verify', {
+      method: 'POST',
+      body: JSON.stringify({ order_id: orderId })
+    });
+    const outcome = await handleVerifiedMpResult(verifyRes.data || {}, { silentPending: false });
+    if (outcome === 'approved' || outcome === 'rejected') {
+      const accountModal = bootstrap.Modal.getInstance(document.getElementById('accountModal'));
+      if (accountModal) accountModal.hide();
+    } else if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.innerHTML = '<i class="bi bi-arrow-repeat"></i> Verificar pago';
+    }
+  } catch (error) {
+    showAlert(`No se pudo verificar el pedido: ${error.message}`, 'danger');
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.innerHTML = '<i class="bi bi-arrow-repeat"></i> Verificar pago';
+    }
+  }
+}
 
 async function openClientOrderTimeline(orderId) {
   const body = document.getElementById('clientOrderTimelineBody');
@@ -2144,14 +2450,250 @@ async function loadMySupplierDashboard() {
   }
 }
 
+async function refreshProviderOrdersBadge() {
+  if (!getToken() || !hasUserPerm('PUBLICAR_LIBROS_PROPIOS')) return;
+  try {
+    const res = await apiRequest('/orders/provider/my');
+    const pending = Number(res.data?.resumen?.pendientes_gestion) || 0;
+    const navBadge = document.getElementById('navProviderOrdersBadge');
+    const navbarBadge = document.getElementById('navbarProviderBadge');
+    const tabBadge = document.getElementById('providerOrdersTabBadge');
+    [navBadge, navbarBadge, tabBadge].forEach((el) => {
+      if (!el) return;
+      el.textContent = pending;
+      el.classList.toggle('d-none', pending === 0);
+    });
+  } catch {
+    // Silencioso si no aplica
+  }
+}
+
+async function loadProviderOrders() {
+  const kpiEl = document.getElementById('providerOrdersKpis');
+  const container = document.getElementById('providerOrdersContainer');
+  if (!kpiEl || !container) return;
+
+  const estadoFilter = document.getElementById('providerOrdersFilter')?.value || '';
+  container.innerHTML = '<div class="text-center text-muted py-3 small">Cargando pedidos recibidos...</div>';
+
+  try {
+    const query = estadoFilter ? `?estado=${encodeURIComponent(estadoFilter)}` : '';
+    const res = await apiRequest(`/orders/provider/my${query}`);
+    const { resumen, pedidos } = res.data || { resumen: {}, pedidos: [] };
+
+    const navBadge = document.getElementById('navProviderOrdersBadge');
+    const navbarBadge = document.getElementById('navbarProviderBadge');
+    const tabBadge = document.getElementById('providerOrdersTabBadge');
+    const pendingCount = Number(resumen.pendientes_gestion) || 0;
+    [navBadge, navbarBadge, tabBadge].forEach((el) => {
+      if (!el) return;
+      el.textContent = pendingCount;
+      el.classList.toggle('d-none', pendingCount === 0);
+    });
+
+    kpiEl.innerHTML = `
+      <div class="col-6 col-md-3">
+        <div class="p-2 rounded border bg-warning-subtle h-100">
+          <div class="small text-muted">Pagados (Por preparar)</div>
+          <div class="fs-5 fw-bold text-dark">${resumen.por_preparar || 0}</div>
+        </div>
+      </div>
+      <div class="col-6 col-md-3">
+        <div class="p-2 rounded border bg-info-subtle h-100">
+          <div class="small text-muted">En preparación</div>
+          <div class="fs-5 fw-bold text-primary">${resumen.en_preparacion || 0}</div>
+        </div>
+      </div>
+      <div class="col-6 col-md-3">
+        <div class="p-2 rounded border bg-primary-subtle h-100">
+          <div class="small text-muted">Enviados</div>
+          <div class="fs-5 fw-bold text-primary">${resumen.enviados || 0}</div>
+        </div>
+      </div>
+      <div class="col-6 col-md-3">
+        <div class="p-2 rounded border bg-success-subtle h-100">
+          <div class="small text-muted">Entregados</div>
+          <div class="fs-5 fw-bold text-success">${resumen.entregados || 0}</div>
+        </div>
+      </div>
+    `;
+
+    if (!pedidos || pedidos.length === 0) {
+      container.innerHTML = '<div class="alert alert-light border text-center small text-muted mb-0">No tienes pedidos recibidos con el filtro seleccionado. Cuando un cliente compre o alquile uno de tus libros aparecerá aquí para su seguimiento y despacho.</div>';
+      return;
+    }
+
+    container.innerHTML = pedidos.map((o) => {
+      const canAdvance = ['PAGADO', 'EN_PREPARACION', 'ENVIADO'].includes(o.estado);
+      const nextDefault = o.estado === 'PAGADO' ? 'EN_PREPARACION' : o.estado === 'EN_PREPARACION' ? 'ENVIADO' : 'ENTREGADO';
+      const badgeColor = o.estado === 'ENTREGADO' ? 'success' : o.estado === 'PAGADO' ? 'warning text-dark' : 'primary';
+
+      const itemsList = (o.items || []).map((it) => `
+        <div class="d-flex justify-content-between align-items-center py-1 border-bottom small">
+          <span><strong>${it.titulo}</strong> &middot; ${it.tipo_operacion} ${formatChosenBadgeHtml(it.formato_elegido)} &middot; Cant: ${it.cantidad}</span>
+          <strong class="text-nowrap">${formatCurrency(it.subtotal)}</strong>
+        </div>
+      `).join('');
+
+      const lastHistory = (o.historial_estados || []).slice(-3).map((h) => `
+        <div class="text-muted" style="font-size: 0.74rem;">
+          <i class="bi bi-dot"></i> <strong>${h.estado_nuevo}</strong> (${formatDate(h.creado_en)}): ${h.comentario || 'Actualización'}
+        </div>
+      `).join('');
+
+      return `
+        <div class="card border shadow-sm mb-3">
+          <div class="card-body p-3">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 pb-2 mb-2 border-bottom">
+              <div>
+                <span class="fw-bold" style="color: var(--pds-primary);">${o.numero_orden}</span>
+                <span class="badge bg-${badgeColor} ms-2">${o.estado}</span>
+                ${o.tiene_fisicos
+                  ? '<span class="badge bg-warning-subtle text-dark border ms-1"><i class="bi bi-truck"></i> Requiere despacho físico</span>'
+                  : '<span class="badge bg-primary-subtle text-primary border ms-1"><i class="bi bi-cloud-check"></i> Entrega digital</span>'}
+              </div>
+              <small class="text-muted">${formatDate(o.creado_en)}</small>
+            </div>
+
+            <div class="row g-3 small mb-2">
+              <div class="col-md-5">
+                <div class="fw-semibold text-muted mb-1">Datos del cliente y entrega</div>
+                <div><strong>Cliente:</strong> ${o.cliente}</div>
+                <div><strong>Correo:</strong> ${o.cliente_email}${o.cliente_telefono ? ` &middot; <strong>Tel:</strong> ${o.cliente_telefono}` : ''}</div>
+                <div><strong>Dirección:</strong> ${o.direccion_envio || 'Entrega digital'}${o.ciudad ? ` - ${o.ciudad}` : ''}</div>
+              </div>
+              <div class="col-md-7">
+                <div class="fw-semibold text-muted mb-1">Tus libros en esta orden</div>
+                ${itemsList}
+              </div>
+            </div>
+
+            ${lastHistory ? `<div class="bg-light rounded p-2 mb-2">${lastHistory}</div>` : ''}
+
+            ${canAdvance ? `
+              <div class="row g-2 align-items-end pt-2 border-top">
+                <div class="col-sm-3">
+                  <label class="form-label mb-1 small fw-semibold">Nuevo estado</label>
+                  <select class="form-select form-select-sm" id="provOrderState_${o.id}">
+                    <option value="EN_PREPARACION" ${nextDefault === 'EN_PREPARACION' ? 'selected' : ''}>En preparación</option>
+                    <option value="ENVIADO" ${nextDefault === 'ENVIADO' ? 'selected' : ''}>Enviado</option>
+                    <option value="ENTREGADO" ${nextDefault === 'ENTREGADO' ? 'selected' : ''}>Entregado</option>
+                  </select>
+                </div>
+                <div class="col-sm-6">
+                  <label class="form-label mb-1 small fw-semibold">Nota / Número de guía (visible al cliente)</label>
+                  <input type="text" class="form-control form-control-sm" id="provOrderNote_${o.id}" placeholder="Ej. Empacado en bodega / Guía Servientrega #123456">
+                </div>
+                <div class="col-sm-3">
+                  <button type="button" class="btn btn-pds btn-sm w-100" onclick="updateProviderOrderStatusUI('${o.id}', this)">
+                    <i class="bi bi-check2-circle"></i> Actualizar trazabilidad
+                  </button>
+                </div>
+              </div>
+            ` : `
+              <div class="small text-muted pt-1">
+                ${o.estado === 'ENTREGADO'
+                  ? '<i class="bi bi-check-circle-fill text-success"></i> Pedido completado y entregado al cliente.'
+                  : '<i class="bi bi-hourglass-split text-warning"></i> Esperando confirmación de pago del cliente.'}
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }).join('');
+  } catch (error) {
+    container.innerHTML = `<div class="alert alert-danger small mb-0">${error.message}</div>`;
+  }
+}
+
+async function updateProviderOrderStatusUI(orderId, btnEl) {
+  const estado = document.getElementById(`provOrderState_${orderId}`)?.value;
+  const comentario = document.getElementById(`provOrderNote_${orderId}`)?.value?.trim() || '';
+  const pubAlert = document.getElementById('pubAlert');
+
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Guardando...';
+  }
+  try {
+    await apiRequest(`/orders/provider/${orderId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ estado, comentario })
+    });
+    showAlert(`Pedido actualizado a ${estado}. El cliente ya puede ver este avance en su seguimiento.`, 'success', pubAlert);
+    await loadProviderOrders();
+  } catch (error) {
+    showAlert(error.message, 'danger', pubAlert);
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.innerHTML = '<i class="bi bi-check2-circle"></i> Actualizar trazabilidad';
+    }
+  }
+}
+
+function closeProviderPortal(reloadCatalog = true) {
+  const catalogView = document.getElementById('catalogMainView');
+  const portalSection = document.getElementById('providerPortalSection');
+  if (!portalSection || portalSection.classList.contains('d-none')) return;
+
+  portalSection.classList.add('d-none');
+  if (catalogView) catalogView.classList.remove('d-none');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (reloadCatalog) {
+    loadBooks();
+  }
+}
+
 function openMyPublicationsModal() {
+  closeClientLibrary(false);
   document.getElementById('pubAlert').innerHTML = '';
   resetPublicationForm();
   const firstTab = document.getElementById('pubTabCatalogBtn');
   if (firstTab) bootstrap.Tab.getOrCreateInstance(firstTab).show();
+
+  const catalogView = document.getElementById('catalogMainView');
+  const portalSection = document.getElementById('providerPortalSection');
+  if (catalogView) catalogView.classList.add('d-none');
+  if (portalSection) portalSection.classList.remove('d-none');
+
   loadMyPublications();
+  loadProviderOrders();
   loadMySupplierDashboard();
-  bootstrap.Modal.getOrCreateInstance(document.getElementById('myPublicationsModal')).show();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+const providerPortalNavBtnEl = document.getElementById('providerPortalNavBtn');
+if (providerPortalNavBtnEl) {
+  providerPortalNavBtnEl.addEventListener('click', () => {
+    const portalSection = document.getElementById('providerPortalSection');
+    if (portalSection && !portalSection.classList.contains('d-none')) {
+      closeProviderPortal(true);
+    } else {
+      openMyPublicationsModal();
+    }
+  });
+}
+
+const closeProviderPortalBtn = document.getElementById('closeProviderPortalBtn');
+if (closeProviderPortalBtn) {
+  closeProviderPortalBtn.addEventListener('click', () => closeProviderPortal(true));
+}
+
+const searchFormEl = document.getElementById('searchForm');
+if (searchFormEl) {
+  searchFormEl.addEventListener('submit', () => {
+    closeProviderPortal(false);
+    closeClientLibrary(false);
+  });
+}
+
+const providerOrdersFilter = document.getElementById('providerOrdersFilter');
+if (providerOrdersFilter) {
+  providerOrdersFilter.addEventListener('change', loadProviderOrders);
+}
+const refreshProviderOrdersBtn = document.getElementById('refreshProviderOrdersBtn');
+if (refreshProviderOrdersBtn) {
+  refreshProviderOrdersBtn.addEventListener('click', loadProviderOrders);
 }
 
 const traceBookSelect = document.getElementById('traceBookSelect');

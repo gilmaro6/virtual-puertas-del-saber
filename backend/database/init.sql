@@ -336,10 +336,12 @@ CREATE TABLE IF NOT EXISTS carrito_items (
   usuario_id CHAR(36) NOT NULL,
   libro_id CHAR(36) NOT NULL,
   tipo_operacion ENUM('COMPRA', 'ALQUILER') NOT NULL DEFAULT 'COMPRA',
+  formato_elegido ENUM('FISICO', 'DIGITAL') NOT NULL DEFAULT 'DIGITAL',
+  dias_alquiler_elegidos INT NULL DEFAULT NULL,
   cantidad INT NOT NULL DEFAULT 1,
   agregado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
-  UNIQUE KEY uk_carrito_usuario_libro_tipo (usuario_id, libro_id, tipo_operacion),
+  UNIQUE KEY uk_carrito_usuario_libro_tipo_fmt (usuario_id, libro_id, tipo_operacion, formato_elegido),
   KEY idx_carrito_usuario (usuario_id),
   CONSTRAINT fk_carrito_usuario
     FOREIGN KEY (usuario_id) REFERENCES usuarios (id)
@@ -436,6 +438,8 @@ CREATE TABLE IF NOT EXISTS detalle_pedidos (
   pedido_id CHAR(36) NOT NULL,
   libro_id CHAR(36) NOT NULL,
   tipo_operacion ENUM('COMPRA', 'ALQUILER') NOT NULL DEFAULT 'COMPRA',
+  formato_elegido ENUM('FISICO', 'DIGITAL') NOT NULL DEFAULT 'DIGITAL',
+  dias_alquiler_elegidos INT NULL DEFAULT NULL,
   cantidad INT NOT NULL,
   precio_unitario DECIMAL(10, 2) NOT NULL,
   subtotal DECIMAL(10, 2) NOT NULL,
@@ -457,6 +461,7 @@ CREATE TABLE IF NOT EXISTS prestamos_alquileres (
   usuario_id CHAR(36) NOT NULL,
   libro_id CHAR(36) NOT NULL,
   pedido_id CHAR(36) NULL,
+  formato_elegido ENUM('FISICO', 'DIGITAL') NOT NULL DEFAULT 'DIGITAL',
   fecha_inicio TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   fecha_vencimiento TIMESTAMP NOT NULL,
   fecha_devolucion_real TIMESTAMP NULL DEFAULT NULL,
@@ -864,7 +869,7 @@ INSERT IGNORE INTO proveedores (id, nombre_razon_social, nit_documento, tipo_pro
 
 INSERT IGNORE INTO libros (
   id, titulo, isbn, sinopsis, anio_publicacion, idioma, paginas, formato_id,
-  precio_venta, precio_alquiler, stock_fisico, stock_minimo, portada_url,
+  precio_venta, precio_alquiler, dias_alquiler, stock_fisico, stock_minimo, portada_url,
   categoria_id, autor_id, editorial_id, proveedor_id, estado_aprobacion, documento_ingreso, estado
 ) VALUES
   (
@@ -873,7 +878,7 @@ INSERT IGNORE INTO libros (
     '978-0307474728',
     'Obra maestra del realismo magico que narra la historia de la familia Buendia en Macondo.',
     1967, 'Espanol', 496, 3,
-    58000.00, 12000.00, 15, 3,
+    58000.00, 1500.00, 30, 15, 3,
     'https://m.media-amazon.com/images/I/91S1vKWiZWL._SL1500_.jpg',
     1, 1, 1, 2, 'APROBADO', 'ING-INI-001',
     'DISPONIBLE'
@@ -884,7 +889,7 @@ INSERT IGNORE INTO libros (
     '978-0553380163',
     'Introduccion clara a la cosmologia, el origen del universo y los agujeros negros.',
     1988, 'Espanol', 256, 3,
-    64000.00, 14000.00, 7, 2,
+    64000.00, 1800.00, 30, 7, 2,
     'https://images-na.ssl-images-amazon.com/images/S/compressed.photo.goodreads.com/books/1539358813i/42286901.jpg',
     4, 4, 4, 1, 'APROBADO', 'ING-INI-002',
     'DISPONIBLE'
@@ -895,7 +900,7 @@ INSERT IGNORE INTO libros (
     '978-8423409495',
     'Guia para crear productos y empresas mediante experimentacion y aprendizaje validado.',
     2011, 'Espanol', 320, 2,
-    52000.00, 10000.00, 0, 0,
+    52000.00, 1200.00, 30, 0, 0,
     'https://m.media-amazon.com/images/I/71lpDUnEbQL._SL1500_.jpg',
     5, 5, 1, 2, 'APROBADO', 'ING-INI-003',
     'DISPONIBLE'
@@ -906,7 +911,7 @@ INSERT IGNORE INTO libros (
     '856217-RG',
     'Vivencias, la publicación de la Hermana María Luisa Piraquive en la cual relata desde una perspectiva histórica los inicios de la Iglesia de Dios Ministerial de Jesucristo Internacional, y comparte pasajes de su vida personal y familiar, ahora se encuentra disponible en formato digital para dispositivos Android, iOS, Mac y PC, por medio de la aplicación Kindle.',
     NULL, 'Espanol', NULL, 2,
-    50000.00, 25000.00, 5, 3,
+    50000.00, 1500.00, 30, 5, 3,
     'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTaxT-MmXXYS6mkyiAQvWfqVffyijLXTp0z1YxtKkv4OI08lV7wsFUZAwbh&s=10',
     8, 7, 5, 1, 'APROBADO', 'ING-INI-004',
     'DISPONIBLE'
@@ -917,7 +922,7 @@ INSERT IGNORE INTO libros (
     '12547-PS',
     '“Crimen y castigo” es una novela psicológica de Fiódor Dostoyevski publicada en 1866, centrada en Rodión Raskólnikov, un estudiante que asesina a una usurera y enfrenta un profundo conflicto moral que lo conduce finalmente a confesar y ser condenado a Siberia.',
     NULL, 'Espanol', NULL, 1,
-    150000.00, 75000.00, 4, 3,
+    150000.00, 3000.00, 30, 4, 3,
     'https://assets-global.website-files.com/6034d7d1f3e0f52c50b2adee/6254541d8ae4df16d4e69bc8_6034d7d1f3e0f54529b2b1a1_Crimen-y-castigo-fiodor-dostoyevski-editorial-alma.jpeg',
     7, 6, 2, 1, 'APROBADO', 'ING-INI-005',
     'DISPONIBLE'

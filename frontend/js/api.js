@@ -144,12 +144,38 @@ function renderOrderTimelineHtml(order) {
       `).join('')
     : '<p class="small text-muted mb-0">Sin registros de historial.</p>';
 
+  const itemsSummary = Array.isArray(order.items) && order.items.length > 0
+    ? `
+      <div class="mb-3">
+        <div class="small fw-bold text-muted mb-1">Libros incluidos en este pedido:</div>
+        <div class="d-flex flex-column gap-1">
+          ${order.items.map((it) => {
+            const fmt = it.formato_elegido || (it.formato === 'FISICO' ? 'FISICO' : 'DIGITAL');
+            const fmtBadge = fmt === 'FISICO'
+              ? '<span class="badge bg-warning-subtle text-dark border"><i class="bi bi-box-seam"></i> Físico</span>'
+              : '<span class="badge bg-primary-subtle text-primary border"><i class="bi bi-cloud-check"></i> Digital</span>';
+            const rentalInfo = it.tipo_operacion === 'ALQUILER' && it.dias_alquiler_elegidos
+              ? ` · ${it.dias_alquiler_elegidos} día(s)`
+              : (it.tipo_operacion === 'COMPRA' && fmt === 'DIGITAL' ? ' · Permanente' : '');
+            return `
+              <div class="d-flex justify-content-between align-items-center bg-white border rounded px-2 py-1 small">
+                <span><strong>${it.titulo}</strong> &middot; ${it.tipo_operacion}${rentalInfo} &middot; Cant: ${it.cantidad}</span>
+                <span>${fmtBadge}</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `
+    : '';
+
   return `
     <div class="d-flex flex-wrap justify-content-between align-items-center bg-light border rounded p-2 mb-3 small">
       <div><strong>Orden:</strong> ${order.numero_orden}</div>
       <div><strong>Total:</strong> ${formatCurrency(order.total)} ${order.cupon_codigo ? `<span class="badge bg-success ms-1">Cupon ${order.cupon_codigo}</span>` : ''}</div>
-      <div><strong>Estado actual:</strong> <span class="badge bg-${isCanceled ? 'danger' : 'primary'}">${order.estado}</span></div>
+      <div><strong>Estado actual:</strong> <span class="badge bg-${isCanceled ? 'danger' : order.estado === 'ENTREGADO' ? 'success' : 'primary'}">${order.estado}</span></div>
     </div>
+    ${itemsSummary}
     ${progressBar}
     <h6 class="fw-bold mb-2">Historial de cambios</h6>
     <div class="order-timeline">${historyList}</div>

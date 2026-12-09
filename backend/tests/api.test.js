@@ -11,6 +11,7 @@ const {
   requirePermission
 } = require('../src/middlewares/authMiddleware');
 const { extractDocumentContent, saveUploadedDocument } = require('../src/services/bookService');
+const { resolveChosenFormat, resolveRentalDays, calculateRentalTotal } = require('../src/services/cartService');
 const { validatePaymentDetails } = require('../src/services/orderService');
 const { calculateRoyaltySplit, calculateOrderRoyaltyAllocations } = require('../src/services/royaltyService');
 const { generateCaptcha } = require('../src/services/authService');
@@ -19,7 +20,8 @@ const {
   getGatewayConfig,
   buildPreferenceItems,
   createMercadoPagoPreference,
-  fetchMercadoPagoPayment
+  fetchMercadoPagoPayment,
+  searchLatestMercadoPagoPaymentByReference
 } = require('../src/services/paymentGatewayService');
 const {
   validateRegister,
@@ -111,6 +113,29 @@ test('requireRole permite rol autorizado y rechaza rol distinto con 403', () => 
   let failErr;
   requireRole('ADMIN')({ user: { rol: 'CLIENTE' } }, {}, (e) => { failErr = e; });
   assert.equal(failErr.statusCode, 403);
+});
+
+test('resolveChosenFormat valida eleccion FISICO vs DIGITAL en libros AMBOS y exclusivos', () => {
+  assert.equal(resolveChosenFormat('AMBOS', 'DIGITAL', 10), 'DIGITAL');
+  assert.equal(resolveChosenFormat('AMBOS', 'FISICO', 10), 'FISICO');
+  assert.equal(resolveChosenFormat('AMBOS', null, 5, 'COMPRA'), 'FISICO');
+  assert.equal(resolveChosenFormat('AMBOS', null, 5, 'ALQUILER'), 'DIGITAL');
+  assert.equal(resolveChosenFormat('AMBOS', null, 0), 'DIGITAL');
+  assert.equal(resolveChosenFormat('FISICO', null, 5), 'FISICO');
+  assert.equal(resolveChosenFormat('DIGITAL', null, 0), 'DIGITAL');
+  assert.throws(() => resolveChosenFormat('FISICO', 'DIGITAL', 5), (err) => err.statusCode === 400);
+  assert.throws(() => resolveChosenFormat('DIGITAL', 'FISICO', 0), (err) => err.statusCode === 400);
+  assert.throws(() => resolveChosenFormat('AMBOS', 'AUDIO', 5), (err) => err.statusCode === 400);
+});
+
+test('resolveRentalDays y calculateRentalTotal calculan automaticamente tarifa diaria por dias elegidos', () => {
+  assert.equal(resolveRentalDays(7, 30), 7);
+  assert.equal(resolveRentalDays(null, 30), 7);
+  assert.equal(resolveRentalDays(null, 5), 5);
+  assert.throws(() => resolveRentalDays(0, 30), (err) => err.statusCode === 400);
+  assert.throws(() => resolveRentalDays(31, 30), (err) => err.statusCode === 400);
+  assert.equal(calculateRentalTotal(1500, 7), 10500);
+  assert.equal(calculateRentalTotal(2000, 15), 30000);
 });
 
 test('validatePaymentDetails enmascara tarjeta y omite CVV', () => {
@@ -413,6 +438,29 @@ test('Mercado Pago Sandbox service crea preferencias y verifica respuestas exito
     assert.equal(rejected.status_detail, 'cc_rejected_insufficient_amount');
 
     await assert.rejects(() => fetchMercadoPagoPayment('abc-no-valido'), (err) => err.statusCode === 400);
+
+    const foundByRef = await searchLatestMercadoPagoPaymentByReference('PDS-20261208-1001', async (url) => {
+      assert.ok(url.includes('/v1/payments/search?external_reference=PDS-20261208-1001'));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          results: [
+            { id: 9001, status: 'rejected', transaction_amount: 45000, currency_id: 'COP', external_reference: 'PDS-20261208-1001' },
+            { id: 9002, status: 'approved', status_detail: 'accredited', transaction_amount: 45000, currency_id: 'COP', external_reference: 'PDS-20261208-1001' }
+          ]
+        })
+      };
+    });
+    assert.equal(foundByRef.id, '9002');
+    assert.equal(foundByRef.status, 'approved');
+
+    const emptySearch = await searchLatestMercadoPagoPaymentByReference('PDS-NO-EXISTE', async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ results: [] })
+    }));
+    assert.equal(emptySearch, null);
   } finally {
     process.env.MP_ACCESS_TOKEN = prevToken;
     process.env.MP_PUBLIC_KEY = prevPub;

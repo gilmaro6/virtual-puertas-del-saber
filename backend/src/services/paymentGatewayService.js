@@ -20,14 +20,20 @@ function buildPreferenceItems(order, items) {
   const hasDiscount = Number(order.descuento) > 0;
 
   if (!hasDiscount && Array.isArray(items) && items.length > 0) {
-    const mapped = items.map((item) => ({
-      id: String(item.libro_id),
-      title: String(item.titulo || 'Libro Libreria Danzara').slice(0, 120),
-      description: `${item.tipo_operacion} (${item.formato || 'DIGITAL'})`,
-      quantity: Number(item.cantidad) || 1,
-      currency_id: 'COP',
-      unit_price: Math.round(Number(item.precio_unitario) || 0)
-    }));
+    const mapped = items.map((item) => {
+      const fmt = item.formato_elegido || item.formato || 'DIGITAL';
+      const rentalSuffix = item.tipo_operacion === 'ALQUILER' && item.dias_alquiler_elegidos
+        ? ` · ${item.dias_alquiler_elegidos} dias`
+        : '';
+      return {
+        id: String(item.libro_id),
+        title: String(item.titulo || 'Libro Libreria Danzara').slice(0, 120),
+        description: `${item.tipo_operacion} (${fmt}${rentalSuffix})`,
+        quantity: Number(item.cantidad) || 1,
+        currency_id: 'COP',
+        unit_price: Math.round(Number(item.precio_unitario) || 0)
+      };
+    });
     const sum = mapped.reduce((acc, it) => acc + it.unit_price * it.quantity, 0);
     if (sum === orderTotal) {
       return mapped;
@@ -60,7 +66,7 @@ async function createMercadoPagoPreference(
   const { enabled, sandbox } = getGatewayConfig();
   if (!enabled) {
     throw new AppError(
-      'La pasarela Mercado Pago Sandbox no esta configurada en el servidor (falta MP_ACCESS_TOKEN).',
+      'La pasarela de pagos Mercado Pago no esta disponible en este momento. Verifica la configuracion de credenciales en el servidor.',
       503
     );
   }
@@ -119,11 +125,26 @@ async function createMercadoPagoPreference(
   };
 }
 
+function normalizeMercadoPagoPayment(data) {
+  return {
+    id: String(data.id),
+    status: String(data.status || '').toLowerCase(),
+    status_detail: data.status_detail || null,
+    transaction_amount: Number(data.transaction_amount),
+    currency_id: data.currency_id || null,
+    external_reference: data.external_reference || null,
+    payment_method_id: data.payment_method_id || null,
+    payment_type_id: data.payment_type_id || null,
+    date_approved: data.date_approved || null,
+    live_mode: Boolean(data.live_mode)
+  };
+}
+
 async function fetchMercadoPagoPayment(paymentId, fetchImpl = global.fetch) {
   const { enabled } = getGatewayConfig();
   if (!enabled) {
     throw new AppError(
-      'La pasarela Mercado Pago Sandbox no esta configurada en el servidor (falta MP_ACCESS_TOKEN).',
+      'La pasarela de pagos Mercado Pago no esta disponible en este momento. Verifica la configuracion de credenciales en el servidor.',
       503
     );
   }
@@ -148,23 +169,52 @@ async function fetchMercadoPagoPayment(paymentId, fetchImpl = global.fetch) {
     throw new AppError(`No fue posible verificar el pago en Mercado Pago (${providerMsg})`, 400);
   }
 
-  return {
-    id: String(data.id),
-    status: String(data.status || '').toLowerCase(),
-    status_detail: data.status_detail || null,
-    transaction_amount: Number(data.transaction_amount),
-    currency_id: data.currency_id || null,
-    external_reference: data.external_reference || null,
-    payment_method_id: data.payment_method_id || null,
-    payment_type_id: data.payment_type_id || null,
-    date_approved: data.date_approved || null,
-    live_mode: Boolean(data.live_mode)
-  };
+  return normalizeMercadoPagoPayment(data);
+}
+
+async function searchLatestMercadoPagoPaymentByReference(externalReference, fetchImpl = global.fetch) {
+  const { enabled } = getGatewayConfig();
+  if (!enabled) {
+    throw new AppError(
+      'La pasarela de pagos Mercado Pago no esta disponible en este momento. Verifica la configuracion de credenciales en el servidor.',
+      503
+    );
+  }
+
+  const cleanRef = String(externalReference || '').trim();
+  if (!cleanRef) {
+    return null;
+  }
+
+  const accessToken = String(process.env.MP_ACCESS_TOKEN || '').trim();
+  const url = `${MP_API_BASE}/v1/payments/search?external_reference=${encodeURIComponent(cleanRef)}&sort=date_created&criteria=desc`;
+  const response = await fetchImpl(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json'
+    }
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const providerMsg = data.message || data.error || `HTTP ${response.status}`;
+    throw new AppError(`No fue posible consultar el estado del pago en Mercado Pago (${providerMsg})`, 502);
+  }
+
+  const results = Array.isArray(data.results) ? data.results.filter((p) => p && p.id) : [];
+  if (results.length === 0) {
+    return null;
+  }
+
+  const approved = results.find((p) => String(p.status || '').toLowerCase() === 'approved');
+  return normalizeMercadoPagoPayment(approved || results[0]);
 }
 
 module.exports = {
   getGatewayConfig,
   buildPreferenceItems,
   createMercadoPagoPreference,
-  fetchMercadoPagoPayment
+  fetchMercadoPagoPayment,
+  searchLatestMercadoPagoPaymentByReference
 };
