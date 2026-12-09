@@ -419,6 +419,81 @@ a:hover {
   }
 }
 
+/* Portal de Proveedor a pantalla completa con Sidebar Dinamico (identico al Panel Admin) */
+body.provider-portal-mode nav.navbar-pds,
+body.provider-portal-mode footer.footer-pds {
+  display: none !important;
+}
+
+body.provider-portal-mode main.container {
+  max-width: 100% !important;
+  width: 100%;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+.provider-shell {
+  display: flex;
+  min-height: 100vh;
+  background-color: var(--pds-bg);
+}
+
+.provider-sidebar {
+  width: var(--pds-sidebar-width);
+  background: linear-gradient(180deg, var(--pds-primary) 0%, var(--pds-primary-dark) 100%);
+  color: #ffffff;
+  border-right: 3px solid var(--pds-accent);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  transition: transform 0.22s ease, margin-left 0.22s ease;
+  z-index: 1040;
+}
+
+.provider-sidebar.collapsed {
+  margin-left: calc(var(--pds-sidebar-width) * -1);
+}
+
+.provider-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.provider-topbar {
+  background-color: var(--pds-surface);
+  border-bottom: 1px solid var(--pds-border);
+  padding: 0.75rem 1.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  position: sticky;
+  top: 0;
+  z-index: 1020;
+}
+
+.provider-content {
+  padding: 1.5rem;
+  flex: 1 0 auto;
+}
+
+@media (max-width: 991.98px) {
+  .provider-shell {
+    flex-direction: column;
+  }
+  .provider-sidebar {
+    width: 100%;
+    border-right: none;
+    border-bottom: 3px solid var(--pds-accent);
+  }
+  .provider-sidebar.collapsed {
+    display: none;
+    margin-left: 0;
+  }
+}
+
 /* Linea de tiempo y seguimiento de pedidos */
 .order-stepper {
   display: flex;

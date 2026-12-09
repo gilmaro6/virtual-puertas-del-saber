@@ -164,7 +164,13 @@ async function prepareCartAndCouponInTx(connection, usuarioId, codigoCupon) {
       }
     }
 
-    const calc = couponService.calculateCouponDiscount(coupon, subtotalPedido);
+    const eligibleSubtotal = coupon.proveedor_id !== null && coupon.proveedor_id !== undefined
+      ? preparedItems
+          .filter((it) => Number(it.proveedor_id) === Number(coupon.proveedor_id))
+          .reduce((acc, it) => acc + (Number(it.subtotal) || 0), 0)
+      : subtotalPedido;
+
+    const calc = couponService.calculateScopedCouponDiscount(coupon, subtotalPedido, eligibleSubtotal);
     descuento = calc.descuento;
     cuponId = coupon.id;
     cuponAplicado = coupon.codigo;

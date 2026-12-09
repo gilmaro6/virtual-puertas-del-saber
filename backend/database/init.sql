@@ -371,6 +371,7 @@ CREATE TABLE IF NOT EXISTS cupones (
   id INT NOT NULL AUTO_INCREMENT,
   codigo VARCHAR(40) NOT NULL,
   descripcion VARCHAR(200) NULL,
+  proveedor_id INT NULL DEFAULT NULL,
   tipo ENUM('PORCENTAJE', 'MONTO_FIJO') NOT NULL DEFAULT 'PORCENTAJE',
   valor DECIMAL(10, 2) NOT NULL,
   monto_minimo DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
@@ -382,12 +383,17 @@ CREATE TABLE IF NOT EXISTS cupones (
   creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uk_cupones_codigo (codigo),
+  KEY idx_cupones_proveedor (proveedor_id),
   CONSTRAINT chk_cupones_reglas CHECK (
     valor > 0 AND monto_minimo >= 0 AND usos_actuales >= 0
     AND (usos_maximos IS NULL OR usos_maximos >= 1)
     AND (usos_por_usuario IS NULL OR usos_por_usuario >= 1)
     AND (tipo != 'PORCENTAJE' OR valor <= 100)
-  )
+  ),
+  CONSTRAINT fk_cupones_proveedor
+    FOREIGN KEY (proveedor_id) REFERENCES proveedores (id)
+    ON DELETE CASCADE
+    ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS pedidos (
@@ -808,7 +814,11 @@ INSERT IGNORE INTO permisos (id, codigo, modulo, nombre, descripcion) VALUES
   (19, 'PUBLICAR_LIBROS_PROPIOS', 'Publicaciones', 'Publicar y ofrecer libros propios', 'Permite al usuario proveedor o autorizado subir libros, compartirlos o ofrecerlos en alquiler'),
   (20, 'PROVEEDORES_GESTIONAR', 'Catalogo', 'Gestionar proveedores', 'Crear, editar y vincular proveedores de libros'),
   (21, 'CATALOGO_APROBAR', 'Catalogo', 'Aprobar libros de proveedores', 'Revisar, aprobar o rechazar libros ingresados por proveedores'),
-  (22, 'LIQUIDACIONES_GESTIONAR', 'Catalogo', 'Liquidar regalias a proveedores', 'Consultar saldos pendientes y registrar pagos a proveedores');
+  (22, 'LIQUIDACIONES_GESTIONAR', 'Catalogo', 'Liquidar regalias a proveedores', 'Consultar saldos pendientes y registrar pagos a proveedores'),
+  (23, 'PROVEEDOR_PEDIDOS_GESTIONAR', 'Publicaciones', 'Gestionar pedidos recibidos del proveedor', 'Consultar y actualizar el estado logistico de pedidos de libros propios'),
+  (24, 'PROVEEDOR_TRAZABILIDAD_VER', 'Publicaciones', 'Consultar trazabilidad de obras propias', 'Ver historial de ventas, inventario y alertas de seguridad de libros propios'),
+  (25, 'PROVEEDOR_GANANCIAS_VER', 'Publicaciones', 'Consultar ganancias y proponer porcentaje', 'Ver saldo de regalias, cuenta de cobro y proponer ajuste de porcentaje de ganancia'),
+  (26, 'CUPONES_PROVEEDOR_GESTIONAR', 'Publicaciones', 'Gestionar cupones propios del proveedor', 'Crear, activar/inactivar y eliminar cupones promocionales aplicables a libros propios');
 
 -- Permisos administrativos para ADMIN (sin permisos transaccionales de cliente, publicacion personal ni creacion directa de libros)
 INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
@@ -842,10 +852,16 @@ INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
 SELECT 5, id FROM permisos
 WHERE modulo = 'Cliente';
 
--- Permisos para PROVEEDOR
+-- Permisos para PROVEEDOR (granulares por objeto del Portal de Proveedor)
 INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
 SELECT 6, id FROM permisos
-WHERE codigo IN ('PUBLICAR_LIBROS_PROPIOS');
+WHERE codigo IN (
+  'PUBLICAR_LIBROS_PROPIOS',
+  'PROVEEDOR_PEDIDOS_GESTIONAR',
+  'PROVEEDOR_TRAZABILIDAD_VER',
+  'PROVEEDOR_GANANCIAS_VER',
+  'CUPONES_PROVEEDOR_GESTIONAR'
+);
 
 INSERT IGNORE INTO categorias (id, nombre, slug, descripcion) VALUES
   (1, 'Literatura', 'literatura', 'Novelas, cuentos y obras clasicas de la literatura universal'),

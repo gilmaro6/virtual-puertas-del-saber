@@ -53,6 +53,18 @@ function canUseCustomerActions() {
   return hasUserPerm('COMPRAR_LIBROS') || hasUserPerm('ALQUILAR_LIBROS');
 }
 
+const PROVIDER_PORTAL_PERMS = [
+  'PUBLICAR_LIBROS_PROPIOS',
+  'PROVEEDOR_PEDIDOS_GESTIONAR',
+  'PROVEEDOR_TRAZABILIDAD_VER',
+  'PROVEEDOR_GANANCIAS_VER',
+  'CUPONES_PROVEEDOR_GESTIONAR'
+];
+
+function hasAnyProviderPerm() {
+  return PROVIDER_PORTAL_PERMS.some((p) => hasUserPerm(p));
+}
+
 function updateAuthUI() {
   const user = getStoredUser();
   const authButtons = document.getElementById('authButtons');
@@ -77,21 +89,26 @@ function updateAuthUI() {
     const isAdminPanel = hasUserPerm('PANEL_ADMIN_ACCESO');
     const canBuyOrRent = hasUserPerm('COMPRAR_LIBROS') || hasUserPerm('ALQUILAR_LIBROS');
     const canReadDigital = hasUserPerm('LEER_LIBROS_DIGITALES');
+    const canProviderPortal = hasAnyProviderPerm();
     const canPublish = hasUserPerm('PUBLICAR_LIBROS_PROPIOS');
+    const canProviderOrders = hasUserPerm('PROVEEDOR_PEDIDOS_GESTIONAR');
     const canFav = canBuyOrRent || canReadDigital;
 
     adminLink.classList.toggle('d-none', !isAdminPanel);
-    if (providerPortalNavBtn) providerPortalNavBtn.classList.toggle('d-none', !canPublish);
+    if (providerPortalNavBtn) providerPortalNavBtn.classList.toggle('d-none', !canProviderPortal);
     if (libraryNavBtn) libraryNavBtn.classList.toggle('d-none', !canReadDigital);
     if (heroLibraryBtn) heroLibraryBtn.classList.toggle('d-none', !canReadDigital);
     if (cartBtn) cartBtn.classList.toggle('d-none', !canBuyOrRent);
-    if (myPubBtn) myPubBtn.classList.toggle('d-none', !canPublish);
+    if (myPubBtn) myPubBtn.classList.toggle('d-none', !canProviderPortal);
     if (heroPubBtn) heroPubBtn.classList.toggle('d-none', !canPublish);
     if (favBtn) favBtn.classList.toggle('d-none', !canFav);
     if (libBtn) libBtn.classList.toggle('d-none', !canReadDigital && !canPublish);
     if (accBtn) accBtn.classList.toggle('d-none', !canBuyOrRent);
-    if (canPublish) {
-      refreshProviderOrdersBadge();
+    if (canProviderPortal) {
+      applyProviderSidebarPermissions();
+      if (canProviderOrders) {
+        refreshProviderOrdersBadge();
+      }
     } else {
       closeProviderPortal(false);
     }
@@ -1040,30 +1057,125 @@ async function submitReview(event, bookId) {
   }
 }
 
-let currentLoginCaptchaToken = '';
-let currentRegCaptchaToken = '';
-let currentRecoverCaptchaToken = '';
+const authCaptchaState = {
+  provider: 'svg',
+  siteKey: '',
+  tokens: { login: '', register: '', recover: '' },
+  recaptchaWidgets: { login: null, register: null, recover: null }
+};
+
+let recaptchaScriptPromise = null;
+function ensureRecaptchaScript() {
+  if (window.grecaptcha && typeof window.grecaptcha.render === 'function') {
+    return Promise.resolve(window.grecaptcha);
+  }
+  if (!recaptchaScriptPromise) {
+    recaptchaScriptPromise = new Promise((resolve, reject) => {
+      window.__danzaraRecaptchaOnload = () => resolve(window.grecaptcha);
+      const s = document.createElement('script');
+      s.src = 'https://www.google.com/recaptcha/api.js?onload=__danzaraRecaptchaOnload&render=explicit&hl=es';
+      s.async = true;
+      s.defer = true;
+      s.onerror = () => reject(new Error('No se pudo cargar Google reCAPTCHA'));
+      document.head.appendChild(s);
+    });
+  }
+  return recaptchaScriptPromise;
+}
+
+const CAPTCHA_SLOT_DOM = {
+  login: {
+    svgBox: 'loginSvgCaptchaBox',
+    img: 'loginCaptchaImg',
+    input: 'loginCaptchaAnswer',
+    refresh: 'refreshLoginCaptcha',
+    recaptchaBox: 'loginRecaptchaBox'
+  },
+  register: {
+    svgBox: 'regSvgCaptchaBox',
+    img: 'regCaptchaImg',
+    input: 'regCaptchaAnswer',
+    refresh: 'refreshRegCaptcha',
+    recaptchaBox: 'regRecaptchaBox'
+  },
+  recover: {
+    svgBox: 'recoverSvgCaptchaBox',
+    img: 'recoverCaptchaImg',
+    input: 'recoverCaptchaAnswer',
+    refresh: 'refreshRecoverCaptcha',
+    recaptchaBox: 'recoverRecaptchaBox'
+  }
+};
+
+async function loadSingleAuthCaptcha(slot) {
+  const dom = CAPTCHA_SLOT_DOM[slot];
+  if (!dom) return;
+
+  const res = await apiRequest('/auth/captcha');
+  const data = res.data || {};
+  authCaptchaState.provider = data.provider || 'svg';
+
+  const svgBoxEl = document.getElementById(dom.svgBox);
+  const imgEl = document.getElementById(dom.img);
+  const inputEl = document.getElementById(dom.input);
+  const refreshEl = document.getElementById(dom.refresh);
+  const recaptchaBoxEl = document.getElementById(dom.recaptchaBox);
+
+  if (data.provider === 'recaptcha_v2' && data.siteKey) {
+    authCaptchaState.siteKey = data.siteKey;
+    if (svgBoxEl) svgBoxEl.classList.add('d-none');
+    if (refreshEl) refreshEl.classList.add('d-none');
+    if (inputEl) {
+      inputEl.required = false;
+      inputEl.value = '';
+    }
+    if (recaptchaBoxEl) {
+      recaptchaBoxEl.classList.remove('d-none');
+      const grecaptcha = await ensureRecaptchaScript();
+      if (authCaptchaState.recaptchaWidgets[slot] === null) {
+        recaptchaBoxEl.innerHTML = '';
+        authCaptchaState.recaptchaWidgets[slot] = grecaptcha.render(recaptchaBoxEl, {
+          sitekey: data.siteKey,
+          theme: 'light'
+        });
+      } else {
+        grecaptcha.reset(authCaptchaState.recaptchaWidgets[slot]);
+      }
+    }
+    return;
+  }
+
+  // Modo CAPTCHA visual SVG de un solo uso
+  authCaptchaState.tokens[slot] = data.captchaToken || '';
+  if (svgBoxEl) svgBoxEl.classList.remove('d-none');
+  if (refreshEl) refreshEl.classList.remove('d-none');
+  if (recaptchaBoxEl) recaptchaBoxEl.classList.add('d-none');
+  if (imgEl && data.imageDataUrl) {
+    imgEl.src = data.imageDataUrl;
+  }
+  if (inputEl) {
+    inputEl.required = true;
+    inputEl.value = '';
+  }
+}
+
+function getAuthCaptchaPayload(slot) {
+  if (authCaptchaState.provider === 'recaptcha_v2') {
+    const widgetId = authCaptchaState.recaptchaWidgets[slot];
+    const token = window.grecaptcha && widgetId !== null ? window.grecaptcha.getResponse(widgetId) : '';
+    return { recaptchaToken: token };
+  }
+  const dom = CAPTCHA_SLOT_DOM[slot];
+  return {
+    captchaToken: authCaptchaState.tokens[slot],
+    captchaAnswer: (document.getElementById(dom.input)?.value || '').trim().toUpperCase()
+  };
+}
 
 async function loadAuthCaptcha(mode = 'both') {
   try {
-    if (mode === 'login' || mode === 'both') {
-      const res = await apiRequest('/auth/captcha');
-      currentLoginCaptchaToken = res.data.captchaToken;
-      document.getElementById('loginCaptchaQuestion').textContent = res.data.question;
-      document.getElementById('loginCaptchaAnswer').value = '';
-    }
-    if (mode === 'register' || mode === 'both') {
-      const res = await apiRequest('/auth/captcha');
-      currentRegCaptchaToken = res.data.captchaToken;
-      document.getElementById('regCaptchaQuestion').textContent = res.data.question;
-      document.getElementById('regCaptchaAnswer').value = '';
-    }
-    if (mode === 'recover' || mode === 'both') {
-      const res = await apiRequest('/auth/captcha');
-      currentRecoverCaptchaToken = res.data.captchaToken;
-      document.getElementById('recoverCaptchaQuestion').textContent = res.data.question;
-      document.getElementById('recoverCaptchaAnswer').value = '';
-    }
+    const slots = mode === 'both' ? ['login', 'register', 'recover'] : [mode];
+    await Promise.all(slots.map((slot) => loadSingleAuthCaptcha(slot)));
   } catch {
     // Silenciar si falla al abrir inicialmente
   }
@@ -1077,6 +1189,9 @@ document.getElementById('authModal').addEventListener('show.bs.modal', () => {
 document.getElementById('refreshLoginCaptcha').addEventListener('click', () => loadAuthCaptcha('login'));
 document.getElementById('refreshRegCaptcha').addEventListener('click', () => loadAuthCaptcha('register'));
 document.getElementById('refreshRecoverCaptcha').addEventListener('click', () => loadAuthCaptcha('recover'));
+document.getElementById('loginCaptchaImg')?.addEventListener('click', () => loadAuthCaptcha('login'));
+document.getElementById('regCaptchaImg')?.addEventListener('click', () => loadAuthCaptcha('register'));
+document.getElementById('recoverCaptchaImg')?.addEventListener('click', () => loadAuthCaptcha('recover'));
 document.getElementById('openRecoverLink').addEventListener('click', (e) => {
   e.preventDefault();
   bootstrap.Tab.getOrCreateInstance(document.getElementById('recoverTabBtn')).show();
@@ -1090,11 +1205,11 @@ document.getElementById('forgotPasswordForm').addEventListener('submit', async (
       method: 'POST',
       body: JSON.stringify({
         email: document.getElementById('recoverEmail').value,
-        captchaToken: currentRecoverCaptchaToken,
-        captchaAnswer: document.getElementById('recoverCaptchaAnswer').value
+        ...getAuthCaptchaPayload('recover')
       })
     });
     document.getElementById('resetPasswordForm').classList.remove('d-none');
+    loadAuthCaptcha('recover');
     showAlert(
       `Si el correo esta registrado y activo, se genero un codigo temporal valido por ${res.data?.expira_minutos || 15} min. En entorno local puedes consultarlo en el log seguro del servidor backend.`,
       'info',
@@ -1137,8 +1252,7 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
       body: JSON.stringify({
         email: document.getElementById('loginEmail').value,
         password: document.getElementById('loginPassword').value,
-        captchaToken: currentLoginCaptchaToken,
-        captchaAnswer: document.getElementById('loginCaptchaAnswer').value
+        ...getAuthCaptchaPayload('login')
       })
     });
     saveSession(res.data.token, res.data.user);
@@ -1165,8 +1279,7 @@ document.getElementById('registerForm').addEventListener('submit', async (e) => 
         email: document.getElementById('regEmail').value,
         telefono: document.getElementById('regTelefono').value,
         password: document.getElementById('regPassword').value,
-        captchaToken: currentRegCaptchaToken,
-        captchaAnswer: document.getElementById('regCaptchaAnswer').value
+        ...getAuthCaptchaPayload('register')
       })
     });
     saveSession(res.data.token, res.data.user);
@@ -2333,10 +2446,13 @@ async function loadPublicationTraceability(bookId) {
 }
 
 function openPublicationTraceability(bookId) {
+  if (!hasUserPerm('PROVEEDOR_TRAZABILIDAD_VER')) {
+    showAlert('No tienes el permiso de trazabilidad asignado.', 'warning', document.getElementById('pubAlert'));
+    return;
+  }
   const select = document.getElementById('traceBookSelect');
   if (select) select.value = bookId;
-  const tabBtn = document.getElementById('pubTabTraceBtn');
-  if (tabBtn) bootstrap.Tab.getOrCreateInstance(tabBtn).show();
+  switchProviderSection('pubTabTrace');
   loadPublicationTraceability(bookId);
 }
 
@@ -2502,7 +2618,7 @@ function renderProviderPercentageAgreement(proveedor) {
 }
 
 async function refreshProviderOrdersBadge() {
-  if (!getToken() || !hasUserPerm('PUBLICAR_LIBROS_PROPIOS')) return;
+  if (!getToken() || !hasUserPerm('PROVEEDOR_PEDIDOS_GESTIONAR')) return;
   try {
     const res = await apiRequest('/orders/provider/my');
     const pending = Number(res.data?.resumen?.pendientes_gestion) || 0;
@@ -2682,9 +2798,124 @@ async function updateProviderOrderStatusUI(orderId, btnEl) {
   }
 }
 
+function switchProviderSection(sectionId) {
+  const target = document.getElementById(sectionId);
+  if (!target) return;
+
+  document.querySelectorAll('#providerPortalSection .provider-section').forEach((sec) => {
+    sec.classList.add('d-none');
+  });
+  target.classList.remove('d-none');
+
+  document.querySelectorAll('#providerSidebarNav button.admin-nav-btn').forEach((btn) => {
+    const isActive = btn.dataset.section === sectionId;
+    btn.classList.toggle('active', isActive);
+    if (isActive && btn.dataset.label) {
+      const titleEl = document.getElementById('providerSectionTitle');
+      if (titleEl) titleEl.textContent = btn.dataset.label;
+    }
+  });
+
+  if (sectionId === 'pubTabCatalog' && hasUserPerm('PUBLICAR_LIBROS_PROPIOS')) loadMyPublications();
+  if (sectionId === 'pubTabOrders' && hasUserPerm('PROVEEDOR_PEDIDOS_GESTIONAR')) loadProviderOrders();
+  if (sectionId === 'pubTabEarnings' && hasUserPerm('PROVEEDOR_GANANCIAS_VER')) loadMySupplierDashboard();
+  if (sectionId === 'pubTabCoupons' && hasUserPerm('CUPONES_PROVEEDOR_GESTIONAR')) loadProviderCoupons();
+}
+
+function applyProviderSidebarPermissions() {
+  const nav = document.getElementById('providerSidebarNav');
+  if (!nav) return null;
+
+  let firstVisibleSection = null;
+  const visibleGroups = new Set();
+
+  nav.querySelectorAll('.admin-nav-btn').forEach((item) => {
+    const reqs = (item.dataset.perm || '').split(',').filter(Boolean);
+    const allowed = reqs.length === 0 || reqs.some((p) => hasUserPerm(p));
+    item.classList.toggle('d-none', !allowed);
+    if (allowed) {
+      if (item.dataset.group) visibleGroups.add(item.dataset.group);
+      if (!firstVisibleSection && item.dataset.section) {
+        firstVisibleSection = item.dataset.section;
+      }
+    }
+  });
+
+  nav.querySelectorAll('.admin-sidebar-group').forEach((grp) => {
+    grp.classList.toggle('d-none', !visibleGroups.has(grp.dataset.group));
+  });
+
+  return firstVisibleSection;
+}
+
+async function loadProviderCoupons() {
+  const tbody = document.getElementById('providerCouponsTable');
+  if (!tbody || !hasUserPerm('CUPONES_PROVEEDOR_GESTIONAR')) return;
+  tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-3">Cargando cupones...</td></tr>';
+  try {
+    const res = await apiRequest('/coupons/provider/my');
+    const list = res.data || [];
+    if (list.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-3">Aun no has creado cupones promocionales para tus libros.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = list.map((c) => `
+      <tr>
+        <td>
+          <strong>${c.codigo}</strong>
+          ${c.descripcion ? `<br><small class="text-muted">${c.descripcion}</small>` : ''}
+          ${c.fecha_expiracion ? `<br><small class="text-muted">Vence: ${formatDate(c.fecha_expiracion)}</small>` : ''}
+        </td>
+        <td>${c.tipo === 'PORCENTAJE' ? `${Number(c.valor)}%` : formatCurrency(c.valor)}</td>
+        <td>${formatCurrency(c.monto_minimo)}</td>
+        <td>${c.usos_actuales} / ${c.usos_maximos || '∞'}</td>
+        <td><span class="badge bg-${c.activo ? 'success' : 'secondary'}">${c.activo ? 'ACTIVO' : 'INACTIVO'}</span></td>
+        <td>
+          <div class="d-flex gap-1">
+            <button type="button" class="btn btn-sm btn-outline-${c.activo ? 'warning' : 'success'}" onclick="toggleProviderCouponStatus(${c.id}, ${c.activo ? 0 : 1})" title="${c.activo ? 'Desactivar' : 'Activar'}">
+              <i class="bi bi-${c.activo ? 'pause-circle' : 'play-circle'}"></i>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteProviderCoupon(${c.id})" title="Eliminar">
+              <i class="bi bi-trash"></i>
+            </button>
+          </div>
+        </td>
+      </tr>
+    `).join('');
+  } catch (error) {
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center text-danger py-3">${error.message}</td></tr>`;
+  }
+}
+
+async function toggleProviderCouponStatus(id, nextActive) {
+  const pubAlert = document.getElementById('pubAlert');
+  try {
+    await apiRequest(`/coupons/provider/my/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ activo: nextActive })
+    });
+    showAlert(`Cupon ${nextActive ? 'activado' : 'desactivado'} correctamente.`, 'success', pubAlert);
+    await loadProviderCoupons();
+  } catch (error) {
+    showAlert(error.message, 'danger', pubAlert);
+  }
+}
+
+async function deleteProviderCoupon(id) {
+  const pubAlert = document.getElementById('pubAlert');
+  try {
+    await apiRequest(`/coupons/provider/my/${id}`, { method: 'DELETE' });
+    showAlert('Cupon eliminado correctamente.', 'success', pubAlert);
+    await loadProviderCoupons();
+  } catch (error) {
+    showAlert(error.message, 'danger', pubAlert);
+  }
+}
+
 function closeProviderPortal(reloadCatalog = true) {
   const catalogView = document.getElementById('catalogMainView');
   const portalSection = document.getElementById('providerPortalSection');
+  document.body.classList.remove('provider-portal-mode');
   if (!portalSection || portalSection.classList.contains('d-none')) return;
 
   portalSection.classList.add('d-none');
@@ -2699,18 +2930,94 @@ function openMyPublicationsModal() {
   closeClientLibrary(false);
   document.getElementById('pubAlert').innerHTML = '';
   resetPublicationForm();
-  const firstTab = document.getElementById('pubTabCatalogBtn');
-  if (firstTab) bootstrap.Tab.getOrCreateInstance(firstTab).show();
 
+  const stored = getStoredUser();
+  const provBadge = document.getElementById('providerUserBadge');
+  if (provBadge && stored) {
+    provBadge.textContent = `${(stored.nombre || 'Proveedor').toUpperCase()} · ${stored.rol || 'PROVEEDOR'}`;
+  }
+
+  const firstVisible = applyProviderSidebarPermissions();
   const catalogView = document.getElementById('catalogMainView');
   const portalSection = document.getElementById('providerPortalSection');
+  document.body.classList.add('provider-portal-mode');
   if (catalogView) catalogView.classList.add('d-none');
   if (portalSection) portalSection.classList.remove('d-none');
 
-  loadMyPublications();
-  loadProviderOrders();
-  loadMySupplierDashboard();
+  if (firstVisible) {
+    switchProviderSection(firstVisible);
+  }
+
+  if (hasUserPerm('PUBLICAR_LIBROS_PROPIOS') || hasUserPerm('PROVEEDOR_TRAZABILIDAD_VER')) loadMyPublications();
+  if (hasUserPerm('PROVEEDOR_PEDIDOS_GESTIONAR')) loadProviderOrders();
+  if (hasUserPerm('PROVEEDOR_GANANCIAS_VER')) loadMySupplierDashboard();
+  if (hasUserPerm('CUPONES_PROVEEDOR_GESTIONAR')) loadProviderCoupons();
   window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+document.querySelectorAll('#providerSidebarNav button.admin-nav-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (btn.dataset.section) {
+      switchProviderSection(btn.dataset.section);
+    }
+  });
+});
+
+const providerSidebarToggleBtn = document.getElementById('providerSidebarToggleBtn');
+if (providerSidebarToggleBtn) {
+  providerSidebarToggleBtn.addEventListener('click', () => {
+    document.getElementById('providerSidebar')?.classList.toggle('collapsed');
+  });
+}
+
+const closeProviderPortalSidebarBtn = document.getElementById('closeProviderPortalSidebarBtn');
+if (closeProviderPortalSidebarBtn) {
+  closeProviderPortalSidebarBtn.addEventListener('click', () => closeProviderPortal(true));
+}
+
+const providerTopProfileBtn = document.getElementById('providerTopProfileBtn');
+if (providerTopProfileBtn) {
+  providerTopProfileBtn.addEventListener('click', () => {
+    document.getElementById('openProfileBtn')?.click();
+  });
+}
+
+const providerTopLogoutBtn = document.getElementById('providerTopLogoutBtn');
+if (providerTopLogoutBtn) {
+  providerTopLogoutBtn.addEventListener('click', () => {
+    document.getElementById('logoutBtn')?.click();
+  });
+}
+
+const providerCouponForm = document.getElementById('providerCouponForm');
+if (providerCouponForm) {
+  providerCouponForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pubAlert = document.getElementById('pubAlert');
+    const expVal = document.getElementById('provCouponExp')?.value;
+    try {
+      await apiRequest('/coupons/provider/my', {
+        method: 'POST',
+        body: JSON.stringify({
+          codigo: document.getElementById('provCouponCode').value.trim().toUpperCase(),
+          tipo: document.getElementById('provCouponTipo').value,
+          valor: Number(document.getElementById('provCouponValor').value),
+          monto_minimo: Number(document.getElementById('provCouponMin').value) || 0,
+          usos_maximos: document.getElementById('provCouponMaxUses').value ? Number(document.getElementById('provCouponMaxUses').value) : null,
+          usos_por_usuario: document.getElementById('provCouponPerUser').value ? Number(document.getElementById('provCouponPerUser').value) : 1,
+          fecha_expiracion: expVal ? `${expVal} 23:59:59` : null,
+          descripcion: document.getElementById('provCouponDesc').value.trim() || null
+        })
+      });
+      providerCouponForm.reset();
+      document.getElementById('provCouponMin').value = 0;
+      document.getElementById('provCouponPerUser').value = 1;
+      showAlert('Cupon promocional creado correctamente para tus libros.', 'success', pubAlert);
+      await loadProviderCoupons();
+    } catch (error) {
+      showAlert(error.message, 'danger', pubAlert);
+    }
+  });
 }
 
 const providerPortalNavBtnEl = document.getElementById('providerPortalNavBtn');

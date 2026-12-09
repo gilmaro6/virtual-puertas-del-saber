@@ -26,8 +26,8 @@ router.put('/reader/:bookId/progress', requirePermission('LEER_LIBROS_DIGITALES'
 router.post('/reader/:bookId/security-event', requirePermission('LEER_LIBROS_DIGITALES', 'CATALOGO_EDITAR', 'CATALOGO_APROBAR', 'PUBLICAR_LIBROS_PROPIOS'), orderController.logReaderSecurityEvent);
 
 // Rutas del proveedor para gestionar y despachar pedidos de sus propios libros
-router.get('/provider/my', requirePermission('PUBLICAR_LIBROS_PROPIOS'), orderController.listProviderOrders);
-router.patch('/provider/:id/status', requirePermission('PUBLICAR_LIBROS_PROPIOS'), orderController.updateProviderOrderStatus);
+router.get('/provider/my', requirePermission('PROVEEDOR_PEDIDOS_GESTIONAR'), orderController.listProviderOrders);
+router.patch('/provider/:id/status', requirePermission('PROVEEDOR_PEDIDOS_GESTIONAR'), orderController.updateProviderOrderStatus);
 
 // Rutas de administracion e historial por permisos
 router.get('/history/inventory', requirePermission('INVENTARIO_VER'), orderController.getInventoryHistory);

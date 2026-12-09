@@ -6,25 +6,25 @@ const router = express.Router();
 
 router.use(verifyToken);
 
-// Panel financiero y trazabilidad del proveedor / publicador autorizado
+// Panel financiero y trazabilidad del proveedor / publicador autorizado (permisos granulares por objeto)
 router.get(
   '/my',
-  requirePermission('PUBLICAR_LIBROS_PROPIOS'),
+  requirePermission('PROVEEDOR_GANANCIAS_VER'),
   royaltyController.getMySupplierDashboard
 );
 router.put(
   '/my/payout-account',
-  requirePermission('PUBLICAR_LIBROS_PROPIOS'),
+  requirePermission('PROVEEDOR_GANANCIAS_VER'),
   royaltyController.updateMyPayoutAccount
 );
 router.post(
   '/my/percentage-proposal',
-  requirePermission('PUBLICAR_LIBROS_PROPIOS'),
+  requirePermission('PROVEEDOR_GANANCIAS_VER'),
   royaltyController.submitMyPercentageProposal
 );
 router.get(
   '/publications/:bookId/traceability',
-  requirePermission('PUBLICAR_LIBROS_PROPIOS', 'CATALOGO_EDITAR', 'CATALOGO_APROBAR'),
+  requirePermission('PROVEEDOR_TRAZABILIDAD_VER', 'CATALOGO_EDITAR', 'CATALOGO_APROBAR'),
   royaltyController.getMyPublicationTraceability
 );
 

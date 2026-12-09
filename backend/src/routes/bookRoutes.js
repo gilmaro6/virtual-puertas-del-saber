@@ -28,7 +28,7 @@ router.put('/suppliers/:id', verifyToken, requirePermission('PROVEEDORES_GESTION
 router.delete('/suppliers/:id', verifyToken, requirePermission('PROVEEDORES_GESTIONAR'), bookController.deleteSupplier);
 
 // Publicaciones propias de usuarios con permiso asignado
-router.get('/my-publications', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS'), bookController.listMyPublications);
+router.get('/my-publications', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS', 'PROVEEDOR_TRAZABILIDAD_VER'), bookController.listMyPublications);
 router.get('/my-publications/:id', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS'), bookController.getMyPublicationForEditor);
 router.post('/my-publications', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS'), validateBookPayload, bookController.createMyPublication);
 router.put('/my-publications/:id', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS'), validateBookPayload, bookController.updateMyPublication);

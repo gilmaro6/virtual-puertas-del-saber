@@ -1,6 +1,8 @@
 const { pool } = require('../config/database');
 const AppError = require('../utils/appError');
 const { logAudit } = require('./auditService');
+const { resolveOrCreateUserSupplier } = require('./royaltyService');
+const { resolveRentalDays, calculateRentalTotal } = require('./cartService');
 
 function calculateCouponDiscount(coupon, subtotal) {
   const numericSubtotal = Number(subtotal) || 0;
@@ -34,8 +36,46 @@ function calculateCouponDiscount(coupon, subtotal) {
   };
 }
 
+function calculateScopedCouponDiscount(coupon, totalSubtotal, eligibleSubtotal = totalSubtotal) {
+  const totalNum = Number(totalSubtotal) || 0;
+  const isProviderScoped = coupon && coupon.proveedor_id !== null && coupon.proveedor_id !== undefined;
+  const baseNum = isProviderScoped ? (Number(eligibleSubtotal) || 0) : totalNum;
+
+  if (isProviderScoped && baseNum <= 0) {
+    throw new AppError(
+      'Este cupon promocional aplica unicamente sobre libros del proveedor emisor y tu carrito no contiene obras de ese proveedor',
+      400
+    );
+  }
+
+  const calc = calculateCouponDiscount(coupon, baseNum);
+  return {
+    descuento: calc.descuento,
+    base_aplicada: baseNum,
+    total_con_descuento: Math.max(totalNum - calc.descuento, 0)
+  };
+}
+
 async function listCoupons() {
-  const [rows] = await pool.query('SELECT * FROM cupones ORDER BY creado_en DESC');
+  const [rows] = await pool.query(
+    `SELECT c.*, pr.nombre_razon_social AS proveedor_nombre
+     FROM cupones c
+     LEFT JOIN proveedores pr ON c.proveedor_id = pr.id
+     ORDER BY c.creado_en DESC`
+  );
+  return rows;
+}
+
+async function listProviderCoupons(usuarioId) {
+  const supplier = await resolveOrCreateUserSupplier(usuarioId);
+  const [rows] = await pool.query(
+    `SELECT c.*, pr.nombre_razon_social AS proveedor_nombre
+     FROM cupones c
+     LEFT JOIN proveedores pr ON c.proveedor_id = pr.id
+     WHERE c.proveedor_id = ?
+     ORDER BY c.creado_en DESC`,
+    [supplier.id]
+  );
   return rows;
 }
 
@@ -48,7 +88,13 @@ async function validateCouponCode(codigo, subtotal, usuarioId = null) {
     throw new AppError('Subtotal invalido para validar cupon', 400);
   }
   const cleanCode = String(codigo).trim().toUpperCase();
-  const [rows] = await pool.query('SELECT * FROM cupones WHERE codigo = ?', [cleanCode]);
+  const [rows] = await pool.query(
+    `SELECT c.*, pr.nombre_razon_social AS proveedor_nombre
+     FROM cupones c
+     LEFT JOIN proveedores pr ON c.proveedor_id = pr.id
+     WHERE c.codigo = ?`,
+    [cleanCode]
+  );
   if (rows.length === 0) {
     throw new AppError('El codigo de cupon ingresado no existe', 404);
   }
@@ -67,18 +113,52 @@ async function validateCouponCode(codigo, subtotal, usuarioId = null) {
     }
   }
 
-  const calc = calculateCouponDiscount(coupon, numericSubtotal);
+  let effectiveTotalSubtotal = numericSubtotal;
+  let eligibleSubtotal = numericSubtotal;
+
+  if (coupon.proveedor_id !== null && coupon.proveedor_id !== undefined) {
+    if (!usuarioId) {
+      throw new AppError('Debes iniciar sesion para validar un cupon de proveedor sobre tu carrito', 400);
+    }
+    const [cartRows] = await pool.query(
+      `SELECT ci.tipo_operacion, ci.dias_alquiler_elegidos, ci.cantidad,
+              l.precio_venta, l.precio_alquiler, l.dias_alquiler, l.proveedor_id
+       FROM carrito_items ci
+       INNER JOIN libros l ON ci.libro_id = l.id
+       WHERE ci.usuario_id = ?`,
+      [usuarioId]
+    );
+    let cartTotal = 0;
+    let providerTotal = 0;
+    for (const item of cartRows) {
+      const unitPrice = item.tipo_operacion === 'ALQUILER'
+        ? calculateRentalTotal(item.precio_alquiler, resolveRentalDays(item.dias_alquiler_elegidos, item.dias_alquiler))
+        : Number(item.precio_venta) || 0;
+      const lineSub = unitPrice * (Number(item.cantidad) || 1);
+      cartTotal += lineSub;
+      if (Number(item.proveedor_id) === Number(coupon.proveedor_id)) {
+        providerTotal += lineSub;
+      }
+    }
+    effectiveTotalSubtotal = cartTotal > 0 ? cartTotal : numericSubtotal;
+    eligibleSubtotal = providerTotal;
+  }
+
+  const calc = calculateScopedCouponDiscount(coupon, effectiveTotalSubtotal, eligibleSubtotal);
   return {
     id: coupon.id,
     codigo: coupon.codigo,
     descripcion: coupon.descripcion,
     tipo: coupon.tipo,
     valor: Number(coupon.valor),
+    proveedor_id: coupon.proveedor_id || null,
+    proveedor_nombre: coupon.proveedor_nombre || null,
+    alcance: coupon.proveedor_id ? 'PROVEEDOR' : 'GLOBAL',
     ...calc
   };
 }
 
-async function createCoupon(data, adminId, ipOrigen) {
+async function createCoupon(data, adminId, ipOrigen, forcedProviderId = null) {
   const {
     codigo,
     descripcion = null,
@@ -132,11 +212,12 @@ async function createCoupon(data, adminId, ipOrigen) {
   }
 
   const [res] = await pool.query(
-    `INSERT INTO cupones (codigo, descripcion, tipo, valor, monto_minimo, usos_maximos, usos_por_usuario, fecha_expiracion, activo)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO cupones (codigo, descripcion, proveedor_id, tipo, valor, monto_minimo, usos_maximos, usos_por_usuario, fecha_expiracion, activo)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       cleanCode,
       descripcion ? String(descripcion).trim() : null,
+      forcedProviderId,
       tipo,
       numValor,
       minNum,
@@ -149,18 +230,35 @@ async function createCoupon(data, adminId, ipOrigen) {
 
   await logAudit({
     usuarioId: adminId,
-    accion: 'CREAR_CUPON',
+    accion: forcedProviderId ? 'CREAR_CUPON_PROVEEDOR' : 'CREAR_CUPON',
     entidad: 'cupones',
     entidadId: res.insertId,
-    detalle: { codigo: cleanCode, tipo, valor: numValor, usos_por_usuario: parsedPerUser },
+    detalle: {
+      codigo: cleanCode,
+      proveedor_id: forcedProviderId,
+      tipo,
+      valor: numValor,
+      usos_por_usuario: parsedPerUser
+    },
     ipOrigen
   });
 
-  const [rows] = await pool.query('SELECT * FROM cupones WHERE id = ?', [res.insertId]);
+  const [rows] = await pool.query(
+    `SELECT c.*, pr.nombre_razon_social AS proveedor_nombre
+     FROM cupones c
+     LEFT JOIN proveedores pr ON c.proveedor_id = pr.id
+     WHERE c.id = ?`,
+    [res.insertId]
+  );
   return rows[0];
 }
 
-async function updateCoupon(id, data, adminId, ipOrigen) {
+async function createProviderCoupon(usuarioId, data, ipOrigen) {
+  const supplier = await resolveOrCreateUserSupplier(usuarioId);
+  return createCoupon(data, usuarioId, ipOrigen, supplier.id);
+}
+
+async function updateCoupon(id, data, adminId, ipOrigen, requiredProviderId = null) {
   const numericId = Number(id);
   const [rows] = await pool.query('SELECT * FROM cupones WHERE id = ?', [numericId]);
   if (rows.length === 0) {
@@ -168,6 +266,9 @@ async function updateCoupon(id, data, adminId, ipOrigen) {
   }
 
   const current = rows[0];
+  if (requiredProviderId !== null && Number(current.proveedor_id) !== Number(requiredProviderId)) {
+    throw new AppError('No tienes permiso para modificar un cupon que no pertenece a tu cuenta de proveedor', 403);
+  }
   const nextTipo = data.tipo !== undefined ? data.tipo : current.tipo;
   if (!['PORCENTAJE', 'MONTO_FIJO'].includes(nextTipo)) {
     throw new AppError('Tipo de cupon invalido', 400);
@@ -224,29 +325,47 @@ async function updateCoupon(id, data, adminId, ipOrigen) {
   return updated[0];
 }
 
-async function deleteCoupon(id, adminId, ipOrigen) {
+async function updateProviderCoupon(usuarioId, id, data, ipOrigen) {
+  const supplier = await resolveOrCreateUserSupplier(usuarioId);
+  return updateCoupon(id, data, usuarioId, ipOrigen, supplier.id);
+}
+
+async function deleteCoupon(id, adminId, ipOrigen, requiredProviderId = null) {
   const numericId = Number(id);
   const [rows] = await pool.query('SELECT * FROM cupones WHERE id = ?', [numericId]);
   if (rows.length === 0) {
     throw new AppError('Cupon no encontrado', 404);
   }
+  if (requiredProviderId !== null && Number(rows[0].proveedor_id) !== Number(requiredProviderId)) {
+    throw new AppError('No tienes permiso para eliminar un cupon que no pertenece a tu cuenta de proveedor', 403);
+  }
 
   await pool.query('DELETE FROM cupones WHERE id = ?', [numericId]);
   await logAudit({
     usuarioId: adminId,
-    accion: 'ELIMINAR_CUPON',
+    accion: requiredProviderId ? 'ELIMINAR_CUPON_PROVEEDOR' : 'ELIMINAR_CUPON',
     entidad: 'cupones',
     entidadId: numericId,
-    detalle: { codigo: rows[0].codigo },
+    detalle: { codigo: rows[0].codigo, proveedor_id: rows[0].proveedor_id || null },
     ipOrigen
   });
 }
 
+async function deleteProviderCoupon(usuarioId, id, ipOrigen) {
+  const supplier = await resolveOrCreateUserSupplier(usuarioId);
+  return deleteCoupon(id, usuarioId, ipOrigen, supplier.id);
+}
+
 module.exports = {
   calculateCouponDiscount,
+  calculateScopedCouponDiscount,
   listCoupons,
+  listProviderCoupons,
   validateCouponCode,
   createCoupon,
+  createProviderCoupon,
   updateCoupon,
-  deleteCoupon
+  updateProviderCoupon,
+  deleteCoupon,
+  deleteProviderCoupon
 };

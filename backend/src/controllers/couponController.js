@@ -45,10 +45,50 @@ async function deleteCoupon(req, res, next) {
   }
 }
 
+async function listMyProviderCoupons(req, res, next) {
+  try {
+    const coupons = await couponService.listProviderCoupons(req.user.id);
+    res.status(200).json({ status: 'ok', data: coupons });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function createMyProviderCoupon(req, res, next) {
+  try {
+    const coupon = await couponService.createProviderCoupon(req.user.id, req.body, req.ip);
+    res.status(201).json({ status: 'ok', message: 'Cupon promocional creado para tus libros', data: coupon });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function updateMyProviderCoupon(req, res, next) {
+  try {
+    const coupon = await couponService.updateProviderCoupon(req.user.id, req.params.id, req.body, req.ip);
+    res.status(200).json({ status: 'ok', message: 'Cupon actualizado correctamente', data: coupon });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function deleteMyProviderCoupon(req, res, next) {
+  try {
+    await couponService.deleteProviderCoupon(req.user.id, req.params.id, req.ip);
+    res.status(200).json({ status: 'ok', message: 'Cupon eliminado correctamente' });
+  } catch (error) {
+    next(error);
+  }
+}
+
 module.exports = {
   listCoupons,
   validateCoupon,
   createCoupon,
   updateCoupon,
-  deleteCoupon
+  deleteCoupon,
+  listMyProviderCoupons,
+  createMyProviderCoupon,
+  updateMyProviderCoupon,
+  deleteMyProviderCoupon
 };

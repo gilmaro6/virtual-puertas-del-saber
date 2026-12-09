@@ -175,8 +175,14 @@ async function ensureDatabaseUpgrades() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
-  // Cupones por usuario y relacion en pedidos
+  // Cupones por usuario, alcance por proveedor y relacion en pedidos
   await ensureColumn('cupones', 'usos_por_usuario', 'ALTER TABLE cupones ADD COLUMN usos_por_usuario INT NULL DEFAULT 1 AFTER usos_maximos');
+  await ensureColumn('cupones', 'proveedor_id', 'ALTER TABLE cupones ADD COLUMN proveedor_id INT NULL DEFAULT NULL AFTER descripcion');
+  await ensureConstraint(
+    'cupones',
+    'fk_cupones_proveedor',
+    'ALTER TABLE cupones ADD CONSTRAINT fk_cupones_proveedor FOREIGN KEY (proveedor_id) REFERENCES proveedores (id) ON DELETE CASCADE ON UPDATE CASCADE'
+  );
   await ensureColumn('pedidos', 'cupon_id', 'ALTER TABLE pedidos ADD COLUMN cupon_id INT NULL AFTER usuario_id');
 
   await pool.query(`
@@ -346,7 +352,11 @@ async function ensureDatabaseUpgrades() {
       (19, 'PUBLICAR_LIBROS_PROPIOS', 'Publicaciones', 'Publicar y ofrecer libros propios', 'Permite al usuario proveedor o autorizado subir libros, compartirlos o ofrecerlos en alquiler'),
       (20, 'PROVEEDORES_GESTIONAR', 'Catalogo', 'Gestionar proveedores', 'Crear, editar y vincular proveedores de libros'),
       (21, 'CATALOGO_APROBAR', 'Catalogo', 'Aprobar libros de proveedores', 'Revisar, aprobar o rechazar libros ingresados por proveedores'),
-      (22, 'LIQUIDACIONES_GESTIONAR', 'Catalogo', 'Liquidar regalias a proveedores', 'Consultar saldos pendientes y registrar pagos a proveedores')
+      (22, 'LIQUIDACIONES_GESTIONAR', 'Catalogo', 'Liquidar regalias a proveedores', 'Consultar saldos pendientes y registrar pagos a proveedores'),
+      (23, 'PROVEEDOR_PEDIDOS_GESTIONAR', 'Publicaciones', 'Gestionar pedidos recibidos del proveedor', 'Consultar y actualizar el estado logistico de pedidos de libros propios'),
+      (24, 'PROVEEDOR_TRAZABILIDAD_VER', 'Publicaciones', 'Consultar trazabilidad de obras propias', 'Ver historial de ventas, inventario y alertas de seguridad de libros propios'),
+      (25, 'PROVEEDOR_GANANCIAS_VER', 'Publicaciones', 'Consultar ganancias y proponer porcentaje', 'Ver saldo de regalias, cuenta de cobro y proponer ajuste de porcentaje de ganancia'),
+      (26, 'CUPONES_PROVEEDOR_GESTIONAR', 'Publicaciones', 'Gestionar cupones propios del proveedor', 'Crear, activar/inactivar y eliminar cupones promocionales aplicables a libros propios')
   `);
 
   // Remover permisos transaccionales de cliente/publicacion y creacion directa de libros del rol ADMIN y BIBLIOTECARIO (regla SEG-09: solo PROVEEDOR registra libros)
@@ -371,7 +381,14 @@ async function ensureDatabaseUpgrades() {
 
   await pool.query(`
     INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
-    SELECT 6, id FROM permisos WHERE codigo = 'PUBLICAR_LIBROS_PROPIOS'
+    SELECT 6, id FROM permisos
+    WHERE codigo IN (
+      'PUBLICAR_LIBROS_PROPIOS',
+      'PROVEEDOR_PEDIDOS_GESTIONAR',
+      'PROVEEDOR_TRAZABILIDAD_VER',
+      'PROVEEDOR_GANANCIAS_VER',
+      'CUPONES_PROVEEDOR_GESTIONAR'
+    )
   `);
 
   // 5. Proveedores iniciales y backfill en libros antiguos

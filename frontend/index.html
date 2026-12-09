@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Merriweather:wght@700&display=swap" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
-  <link href="css/styles.css?v=14" rel="stylesheet">
+  <link href="css/styles.css?v=16" rel="stylesheet">
 </head>
 <body>
   <nav class="navbar navbar-expand-lg navbar-dark navbar-pds sticky-top shadow-sm">
@@ -152,54 +152,101 @@
     </section>
     </div>
 
-    <!-- Vista Integrada: Portal Operativo de Proveedores -->
+    <!-- Vista Integrada: Portal Operativo de Proveedores con Sidebar Dinamico por Permisos -->
     <section id="providerPortalSection" class="d-none">
-      <div class="card border-0 shadow-sm overflow-hidden">
-        <div class="card-header py-3 px-3 px-md-4 d-flex flex-wrap justify-content-between align-items-center gap-2" style="background-color: var(--pds-primary); color: #ffffff; border-bottom: 3px solid var(--pds-accent);">
-          <div>
-            <h4 class="fw-bold mb-0"><i class="bi bi-briefcase-fill text-warning me-2"></i>Portal de Proveedor · Gestión Operativa</h4>
-            <small class="text-white-50">Publica tus obras, gestiona pedidos y envíos, consulta trazabilidad y controla tus regalías</small>
-          </div>
-          <button type="button" class="btn btn-outline-light btn-sm px-3" id="closeProviderPortalBtn">
-            <i class="bi bi-arrow-left me-1"></i> Volver al catálogo
-          </button>
-        </div>
-        <div class="card-body p-3 p-md-4 bg-white">
-          <div class="alert alert-info py-2 small d-flex align-items-center gap-2 mb-3">
-            <i class="bi bi-shield-lock-fill fs-5 text-primary"></i>
-            <div>
-              <strong>Garantia de proteccion activa:</strong> tus libros nunca generan enlaces de descarga. Solo se leen dentro del <strong>Visor Seguro Danzara</strong> con bloqueo de copia/impresion, desenfoque ante captura de pantalla, marca de agua dinamica y bitacora de alertas.
+      <div class="provider-shell">
+        <!-- Menu lateral izquierdo (objetos habilitados segun permisos efectivos) -->
+        <aside class="provider-sidebar" id="providerSidebar">
+          <div class="admin-sidebar-brand d-flex align-items-center gap-2">
+            <img src="assets/images/logo-danzara.jpg" alt="Logo Danzara" class="brand-logo">
+            <div class="lh-sm">
+              <div class="fw-bold" style="font-family: 'Merriweather', Georgia, serif;">Danzara</div>
+              <small class="text-white-50">Portal de Proveedor</small>
             </div>
           </div>
-          <div id="pubAlert"></div>
 
-          <ul class="nav nav-tabs mb-4" id="providerPortalTabs" role="tablist">
-            <li class="nav-item" role="presentation">
-              <button class="nav-link active fw-semibold small" id="pubTabCatalogBtn" data-bs-toggle="tab" data-bs-target="#pubTabCatalog" type="button" role="tab">
-                <i class="bi bi-journal-plus"></i> Mis Obras y Publicar
-              </button>
-            </li>
-            <li class="nav-item" role="presentation">
-              <button class="nav-link fw-semibold small d-flex align-items-center gap-1" id="pubTabOrdersBtn" data-bs-toggle="tab" data-bs-target="#pubTabOrders" type="button" role="tab">
-                <i class="bi bi-box-seam"></i> Pedidos Recibidos
-                <span class="badge bg-warning text-dark rounded-pill d-none" id="providerOrdersTabBadge">0</span>
-              </button>
-            </li>
-            <li class="nav-item" role="presentation">
-              <button class="nav-link fw-semibold small" id="pubTabTraceBtn" data-bs-toggle="tab" data-bs-target="#pubTabTrace" type="button" role="tab">
-                <i class="bi bi-diagram-3"></i> Trazabilidad de Obras
-              </button>
-            </li>
-            <li class="nav-item" role="presentation">
-              <button class="nav-link fw-semibold small" id="pubTabEarningsBtn" data-bs-toggle="tab" data-bs-target="#pubTabEarnings" type="button" role="tab">
-                <i class="bi bi-cash-coin"></i> Mis Ganancias y Pagos
-              </button>
-            </li>
-          </ul>
+          <nav class="flex-grow-1 overflow-auto pb-3" id="providerSidebarNav">
+            <div class="admin-sidebar-group" data-group="editorial">Gestion Editorial</div>
+            <button type="button" class="admin-nav-btn active" id="pubTabCatalogBtn" data-group="editorial" data-section="pubTabCatalog" data-label="Mis Obras y Publicar" data-perm="PUBLICAR_LIBROS_PROPIOS">
+              <i class="bi bi-journal-plus"></i><span>Mis Obras y Publicar</span>
+            </button>
+            <button type="button" class="admin-nav-btn" id="pubTabTraceBtn" data-group="editorial" data-section="pubTabTrace" data-label="Trazabilidad de Obras" data-perm="PROVEEDOR_TRAZABILIDAD_VER">
+              <i class="bi bi-diagram-3"></i><span>Trazabilidad de Obras</span>
+            </button>
 
-          <div class="tab-content">
-            <!-- Pestana 1: Publicar y listado -->
-            <div class="tab-pane fade show active" id="pubTabCatalog" role="tabpanel">
+            <div class="admin-sidebar-group" data-group="comercial">Operacion Comercial</div>
+            <button type="button" class="admin-nav-btn" id="pubTabOrdersBtn" data-group="comercial" data-section="pubTabOrders" data-label="Pedidos Recibidos" data-perm="PROVEEDOR_PEDIDOS_GESTIONAR">
+              <i class="bi bi-box-seam"></i><span>Pedidos Recibidos</span>
+              <span class="badge bg-warning text-dark rounded-pill ms-auto d-none" id="providerOrdersTabBadge">0</span>
+            </button>
+            <button type="button" class="admin-nav-btn" id="pubTabCouponsBtn" data-group="comercial" data-section="pubTabCoupons" data-label="Cupones Promocionales" data-perm="CUPONES_PROVEEDOR_GESTIONAR">
+              <i class="bi bi-ticket-perforated"></i><span>Cupones</span>
+            </button>
+            <button type="button" class="admin-nav-btn" id="pubTabEarningsBtn" data-group="comercial" data-section="pubTabEarnings" data-label="Mis Ganancias y Pagos" data-perm="PROVEEDOR_GANANCIAS_VER">
+              <i class="bi bi-cash-coin"></i><span>Mis Ganancias y Pagos</span>
+            </button>
+
+            <div class="admin-sidebar-group d-none" data-group="extras">Modulos Adicionales</div>
+            <a class="admin-nav-btn text-decoration-none d-none" data-group="extras" data-perm="DASHBOARD_VER" href="admin.html#dashboardTab">
+              <i class="bi bi-speedometer2"></i><span>Dashboard y Reportes</span>
+            </a>
+            <a class="admin-nav-btn text-decoration-none d-none" data-group="extras" data-perm="INVENTARIO_VER" href="admin.html#inventoryTab">
+              <i class="bi bi-boxes"></i><span>Historial Inventario</span>
+            </a>
+            <a class="admin-nav-btn text-decoration-none d-none" data-group="extras" data-perm="PEDIDOS_VER_TODOS" href="admin.html#ordersTab">
+              <i class="bi bi-bag-check"></i><span>Pedidos Generales</span>
+            </a>
+            <a class="admin-nav-btn text-decoration-none d-none" data-group="extras" data-perm="PARAMETRIZACION_GESTIONAR" href="admin.html#paramsTab">
+              <i class="bi bi-sliders"></i><span>Parametrizacion Global</span>
+            </a>
+            <a class="admin-nav-btn text-decoration-none d-none" data-group="extras" data-perm="PANEL_ADMIN_ACCESO" href="admin.html">
+              <i class="bi bi-shield-lock"></i><span>Panel Administrativo</span>
+            </a>
+          </nav>
+
+          <div class="p-3 border-top border-secondary border-opacity-25">
+            <button type="button" class="btn btn-outline-warning btn-sm w-100" id="closeProviderPortalSidebarBtn">
+              <i class="bi bi-shop"></i> Volver al Catalogo
+            </button>
+          </div>
+        </aside>
+
+        <!-- Area operativa principal -->
+        <div class="provider-main">
+          <header class="provider-topbar">
+            <div class="d-flex align-items-center gap-3 min-w-0">
+              <button type="button" class="btn btn-outline-secondary btn-sm" id="providerSidebarToggleBtn" title="Mostrar u ocultar menu">
+                <i class="bi bi-list fs-5"></i>
+              </button>
+              <div class="text-truncate">
+                <h5 class="fw-bold mb-0 text-truncate" id="providerSectionTitle">Mis Obras y Publicar</h5>
+              </div>
+            </div>
+            <div class="d-flex align-items-center gap-2">
+              <span class="badge bg-primary-subtle text-primary border d-none d-md-inline-block py-2 px-2" id="providerUserBadge">PROVEEDOR</span>
+              <button type="button" class="btn btn-outline-secondary btn-sm" id="providerTopProfileBtn" title="Mi perfil">
+                <i class="bi bi-person-lines-fill"></i> <span class="d-none d-sm-inline">Perfil</span>
+              </button>
+              <button type="button" class="btn btn-outline-primary btn-sm" id="closeProviderPortalBtn" title="Ir a la tienda">
+                <i class="bi bi-shop"></i> <span class="d-none d-sm-inline">Ir a la Tienda</span>
+              </button>
+              <button type="button" class="btn btn-outline-danger btn-sm" id="providerTopLogoutBtn" title="Cerrar sesion">
+                <i class="bi bi-box-arrow-right"></i> <span class="d-none d-sm-inline">Salir</span>
+              </button>
+            </div>
+          </header>
+
+          <div class="provider-content">
+            <div class="alert alert-info py-2 px-3 small d-flex align-items-center gap-2 mb-3">
+              <i class="bi bi-shield-lock-fill text-primary"></i>
+              <div>
+                <strong>Proteccion activa:</strong> tus obras solo se leen dentro del <strong>Visor Seguro Danzara</strong> sin enlaces de descarga, con marca de agua dinamica y bitacora anti-captura.
+              </div>
+            </div>
+            <div id="pubAlert"></div>
+
+            <!-- Objeto 1: Publicar y listado -->
+            <div class="provider-section" id="pubTabCatalog">
               <div class="row g-4">
                 <!-- Formulario de publicacion -->
                 <div class="col-lg-6">
@@ -356,8 +403,8 @@
               </div>
             </div>
 
-            <!-- Pestana 2: Pedidos Recibidos para Despacho y Trazabilidad -->
-            <div class="tab-pane fade" id="pubTabOrders" role="tabpanel">
+            <!-- Objeto 2: Pedidos Recibidos para Despacho y Trazabilidad -->
+            <div class="provider-section d-none" id="pubTabOrders">
               <div class="row g-2 mb-3" id="providerOrdersKpis"></div>
               <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
                 <div class="small text-muted">
@@ -379,8 +426,8 @@
               <div id="providerOrdersContainer"></div>
             </div>
 
-            <!-- Pestana 3: Trazabilidad detallada por libro -->
-            <div class="tab-pane fade" id="pubTabTrace" role="tabpanel">
+            <!-- Objeto 3: Trazabilidad detallada por libro -->
+            <div class="provider-section d-none" id="pubTabTrace">
               <div class="row g-2 align-items-end mb-3">
                 <div class="col-md-8">
                   <label class="form-label small fw-semibold mb-1">Selecciona una obra publicada para inspeccionar su trazabilidad completa</label>
@@ -399,8 +446,8 @@
               </div>
             </div>
 
-            <!-- Pestana 4: Ganancias, cuenta de cobro y liquidaciones -->
-            <div class="tab-pane fade" id="pubTabEarnings" role="tabpanel">
+            <!-- Objeto 4: Ganancias, cuenta de cobro y liquidaciones -->
+            <div class="provider-section d-none" id="pubTabEarnings">
               <div class="row g-3 mb-3" id="providerEarningsKpis"></div>
 
               <!-- Acuerdo de Porcentaje de Ganancia (Propuesto por Proveedor vs Aceptado por Admin) -->
@@ -495,6 +542,96 @@
                             <tr><th>Comprobante</th><th>Fecha</th><th>Metodo</th><th>Valor</th></tr>
                           </thead>
                           <tbody id="providerSettlementsTable"></tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Objeto 5: Cupones Promocionales Propios del Proveedor -->
+            <div class="provider-section d-none" id="pubTabCoupons">
+              <div class="alert alert-light border small mb-3">
+                <i class="bi bi-ticket-perforated text-primary"></i>
+                Los cupones que registres aqui se aplican <strong>exclusivamente sobre tus propios libros publicados</strong> y no afectan las obras de otros proveedores ni los cupones globales de la libreria.
+              </div>
+              <div class="row g-4">
+                <div class="col-lg-5">
+                  <div class="card card-pds shadow-sm">
+                    <div class="card-body">
+                      <h6 class="fw-bold mb-3">Crear Cupon para Mis Obras</h6>
+                      <form id="providerCouponForm">
+                        <div class="mb-2">
+                          <label class="form-label small fw-semibold mb-1">Codigo *</label>
+                          <input type="text" class="form-control form-control-sm text-uppercase" id="provCouponCode" placeholder="Ej. PROMO15" maxlength="40" required>
+                        </div>
+                        <div class="row g-2 mb-2">
+                          <div class="col-6">
+                            <label class="form-label small fw-semibold mb-1">Tipo *</label>
+                            <select class="form-select form-select-sm" id="provCouponTipo">
+                              <option value="PORCENTAJE">Porcentaje (%)</option>
+                              <option value="MONTO_FIJO">Monto Fijo ($)</option>
+                            </select>
+                          </div>
+                          <div class="col-6">
+                            <label class="form-label small fw-semibold mb-1">Valor *</label>
+                            <input type="number" class="form-control form-control-sm" id="provCouponValor" min="1" step="0.01" required>
+                          </div>
+                        </div>
+                        <div class="row g-2 mb-2">
+                          <div class="col-6">
+                            <label class="form-label small fw-semibold mb-1">Monto minimo ($)</label>
+                            <input type="number" class="form-control form-control-sm" id="provCouponMin" min="0" value="0">
+                          </div>
+                          <div class="col-6">
+                            <label class="form-label small fw-semibold mb-1">Usos maximos</label>
+                            <input type="number" class="form-control form-control-sm" id="provCouponMaxUses" min="1" placeholder="Ilimitado">
+                          </div>
+                        </div>
+                        <div class="row g-2 mb-2">
+                          <div class="col-6">
+                            <label class="form-label small fw-semibold mb-1">Usos por cliente</label>
+                            <input type="number" class="form-control form-control-sm" id="provCouponPerUser" min="1" value="1">
+                          </div>
+                          <div class="col-6">
+                            <label class="form-label small fw-semibold mb-1">Fecha expiracion</label>
+                            <input type="date" class="form-control form-control-sm" id="provCouponExp">
+                          </div>
+                        </div>
+                        <div class="mb-3">
+                          <label class="form-label small fw-semibold mb-1">Descripcion</label>
+                          <input type="text" class="form-control form-control-sm" id="provCouponDesc" maxlength="200" placeholder="Detalle promocional para tus lectores">
+                        </div>
+                        <button type="submit" class="btn btn-pds btn-sm w-100 fw-semibold">
+                          <i class="bi bi-plus-circle"></i> Guardar Cupon
+                        </button>
+                      </form>
+                    </div>
+                  </div>
+                </div>
+                <div class="col-lg-7">
+                  <div class="card card-pds shadow-sm">
+                    <div class="card-body">
+                      <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h6 class="fw-bold mb-0">Mis Cupones Registrados</h6>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" onclick="loadProviderCoupons()">
+                          <i class="bi bi-arrow-clockwise"></i> Actualizar
+                        </button>
+                      </div>
+                      <div class="table-responsive">
+                        <table class="table table-sm table-hover align-middle mb-0 small">
+                          <thead>
+                            <tr>
+                              <th>Codigo</th>
+                              <th>Descuento</th>
+                              <th>Minimo</th>
+                              <th>Usos</th>
+                              <th>Estado</th>
+                              <th>Acciones</th>
+                            </tr>
+                          </thead>
+                          <tbody id="providerCouponsTable"></tbody>
                         </table>
                       </div>
                     </div>
@@ -795,23 +932,20 @@
                 </div>
                 <div class="p-2 mb-3 rounded border bg-light">
                   <div class="d-flex justify-content-between align-items-center mb-2">
-                    <span class="small fw-semibold"><i class="bi bi-shield-check text-primary"></i> Verificacion: No soy un robot</span>
-                    <button type="button" class="btn btn-sm btn-link p-0" id="refreshLoginCaptcha" title="Nuevo reto">
+                    <span class="small fw-semibold"><i class="bi bi-shield-lock text-primary"></i> Verificacion de seguridad (CAPTCHA)</span>
+                    <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none" id="refreshLoginCaptcha" title="Generar nueva imagen">
                       <i class="bi bi-arrow-clockwise"></i> Cambiar
                     </button>
                   </div>
-                  <div class="row g-2 align-items-center">
+                  <div class="row g-2 align-items-center" id="loginSvgCaptchaBox">
                     <div class="col-6">
-                      <span class="badge bg-white text-dark border w-100 py-2 fs-6" id="loginCaptchaQuestion">Cargando...</span>
+                      <img id="loginCaptchaImg" src="" alt="Codigo CAPTCHA" class="w-100 border rounded bg-white" style="height: 50px; object-fit: contain; cursor: pointer;" title="Clic para generar un nuevo codigo">
                     </div>
                     <div class="col-6">
-                      <input type="number" class="form-control form-control-sm" id="loginCaptchaAnswer" placeholder="Resultado" required>
+                      <input type="text" class="form-control form-control-sm text-uppercase text-center fw-bold" id="loginCaptchaAnswer" maxlength="6" autocomplete="off" spellcheck="false" placeholder="Codigo (6 car.)" style="letter-spacing: 0.16em;" required>
                     </div>
                   </div>
-                  <div class="form-check mt-2">
-                    <input class="form-check-input" type="checkbox" id="loginNotRobot" required>
-                    <label class="form-check-label small" for="loginNotRobot">Confirmo que no soy un robot</label>
-                  </div>
+                  <div id="loginRecaptchaBox" class="d-none d-flex justify-content-center mt-1"></div>
                 </div>
                 <button type="submit" class="btn btn-pds w-100">Ingresar</button>
                 <div class="text-center mt-2">
@@ -845,23 +979,20 @@
                 </div>
                 <div class="p-2 mb-3 rounded border bg-light">
                   <div class="d-flex justify-content-between align-items-center mb-2">
-                    <span class="small fw-semibold"><i class="bi bi-shield-check text-primary"></i> Verificacion: No soy un robot</span>
-                    <button type="button" class="btn btn-sm btn-link p-0" id="refreshRegCaptcha" title="Nuevo reto">
+                    <span class="small fw-semibold"><i class="bi bi-shield-lock text-primary"></i> Verificacion de seguridad (CAPTCHA)</span>
+                    <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none" id="refreshRegCaptcha" title="Generar nueva imagen">
                       <i class="bi bi-arrow-clockwise"></i> Cambiar
                     </button>
                   </div>
-                  <div class="row g-2 align-items-center">
+                  <div class="row g-2 align-items-center" id="regSvgCaptchaBox">
                     <div class="col-6">
-                      <span class="badge bg-white text-dark border w-100 py-2 fs-6" id="regCaptchaQuestion">Cargando...</span>
+                      <img id="regCaptchaImg" src="" alt="Codigo CAPTCHA" class="w-100 border rounded bg-white" style="height: 50px; object-fit: contain; cursor: pointer;" title="Clic para generar un nuevo codigo">
                     </div>
                     <div class="col-6">
-                      <input type="number" class="form-control form-control-sm" id="regCaptchaAnswer" placeholder="Resultado" required>
+                      <input type="text" class="form-control form-control-sm text-uppercase text-center fw-bold" id="regCaptchaAnswer" maxlength="6" autocomplete="off" spellcheck="false" placeholder="Codigo (6 car.)" style="letter-spacing: 0.16em;" required>
                     </div>
                   </div>
-                  <div class="form-check mt-2">
-                    <input class="form-check-input" type="checkbox" id="regNotRobot" required>
-                    <label class="form-check-label small" for="regNotRobot">Confirmo que no soy un robot</label>
-                  </div>
+                  <div id="regRecaptchaBox" class="d-none d-flex justify-content-center mt-1"></div>
                 </div>
                 <div class="form-check mb-3 small">
                   <input class="form-check-input" type="checkbox" id="regPrivacyConsent" required>
@@ -881,19 +1012,20 @@
                 </div>
                 <div class="p-2 mb-2 rounded border bg-light">
                   <div class="d-flex justify-content-between align-items-center mb-2">
-                    <span class="small fw-semibold"><i class="bi bi-shield-check text-primary"></i> Verificacion: No soy un robot</span>
-                    <button type="button" class="btn btn-sm btn-link p-0" id="refreshRecoverCaptcha" title="Nuevo reto">
+                    <span class="small fw-semibold"><i class="bi bi-shield-lock text-primary"></i> Verificacion de seguridad (CAPTCHA)</span>
+                    <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none" id="refreshRecoverCaptcha" title="Generar nueva imagen">
                       <i class="bi bi-arrow-clockwise"></i> Cambiar
                     </button>
                   </div>
-                  <div class="row g-2 align-items-center">
+                  <div class="row g-2 align-items-center" id="recoverSvgCaptchaBox">
                     <div class="col-6">
-                      <span class="badge bg-white text-dark border w-100 py-2 fs-6" id="recoverCaptchaQuestion">Cargando...</span>
+                      <img id="recoverCaptchaImg" src="" alt="Codigo CAPTCHA" class="w-100 border rounded bg-white" style="height: 50px; object-fit: contain; cursor: pointer;" title="Clic para generar un nuevo codigo">
                     </div>
                     <div class="col-6">
-                      <input type="number" class="form-control form-control-sm" id="recoverCaptchaAnswer" placeholder="Resultado" required>
+                      <input type="text" class="form-control form-control-sm text-uppercase text-center fw-bold" id="recoverCaptchaAnswer" maxlength="6" autocomplete="off" spellcheck="false" placeholder="Codigo (6 car.)" style="letter-spacing: 0.16em;" required>
                     </div>
                   </div>
+                  <div id="recoverRecaptchaBox" class="d-none d-flex justify-content-center mt-1"></div>
                 </div>
                 <button type="submit" class="btn btn-outline-primary btn-sm w-100">Solicitar codigo de recuperacion</button>
               </form>
@@ -1146,6 +1278,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
   <script src="js/api.js?v=27"></script>
-  <script src="js/app.js?v=33"></script>
+  <script src="js/app.js?v=36"></script>
 </body>
 </html>

@@ -11,6 +11,96 @@ const { logger } = require('../config/logger');
 
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '24h';
 const MAX_FAILED_ATTEMPTS = 5;
+const CAPTCHA_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const CAPTCHA_LENGTH = 6;
+const CAPTCHA_TTL_MS = 5 * 60 * 1000;
+const usedCaptchaNonces = new Map();
+
+function pruneUsedCaptchaNonces() {
+  const now = Date.now();
+  for (const [jti, expiresAt] of usedCaptchaNonces.entries()) {
+    if (expiresAt <= now) {
+      usedCaptchaNonces.delete(jti);
+    }
+  }
+}
+
+function hashCaptchaAnswer(answer, salt) {
+  return crypto
+    .createHash('sha256')
+    .update(`${String(salt)}:${String(answer || '').trim().toUpperCase()}`)
+    .digest('hex');
+}
+
+function getRecaptchaConfig() {
+  const siteKey = String(process.env.RECAPTCHA_SITE_KEY || '').trim();
+  const secretKey = String(process.env.RECAPTCHA_SECRET_KEY || '').trim();
+  return {
+    enabled: Boolean(siteKey && secretKey),
+    siteKey,
+    secretKey
+  };
+}
+
+function buildCaptchaSvg(code) {
+  const width = 200;
+  const height = 56;
+  const palette = ['#142D4E', '#1E4E79', '#8B2635', '#1F5C45', '#4A2C6B', '#7C4A03'];
+  const bgA = '#F4F7FB';
+  const bgB = '#E8EFF8';
+
+  const noiseLines = [];
+  for (let i = 0; i < 6; i += 1) {
+    const x1 = crypto.randomInt(0, 45);
+    const y1 = crypto.randomInt(4, height - 4);
+    const cx = crypto.randomInt(55, width - 55);
+    const cy = crypto.randomInt(4, height - 4);
+    const x2 = crypto.randomInt(width - 45, width);
+    const y2 = crypto.randomInt(4, height - 4);
+    const color = palette[crypto.randomInt(0, palette.length)];
+    const opacity = (0.25 + crypto.randomInt(0, 25) / 100).toFixed(2);
+    noiseLines.push(
+      `<path d="M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}" fill="none" stroke="${color}" stroke-width="${1 + crypto.randomInt(0, 2)}" stroke-opacity="${opacity}"/>`
+    );
+  }
+
+  const noiseDots = [];
+  for (let i = 0; i < 28; i += 1) {
+    const cx = crypto.randomInt(4, width - 4);
+    const cy = crypto.randomInt(4, height - 4);
+    const r = (0.8 + crypto.randomInt(0, 14) / 10).toFixed(1);
+    const color = palette[crypto.randomInt(0, palette.length)];
+    noiseDots.push(`<circle cx="${cx}" cy="${cy}" r="${r}" fill="${color}" fill-opacity="0.32"/>`);
+  }
+
+  const charsSvg = [];
+  const stepX = Math.floor((width - 28) / code.length);
+  for (let i = 0; i < code.length; i += 1) {
+    const ch = code[i];
+    const x = 18 + i * stepX + crypto.randomInt(-2, 4);
+    const y = 36 + crypto.randomInt(-5, 6);
+    const rot = crypto.randomInt(-20, 21);
+    const fontSize = crypto.randomInt(25, 31);
+    const color = palette[crypto.randomInt(0, palette.length)];
+    const family = i % 2 === 0 ? 'Georgia, serif' : 'Verdana, sans-serif';
+    charsSvg.push(
+      `<text x="${x}" y="${y}" fill="${color}" font-family="${family}" font-size="${fontSize}" font-weight="700" transform="rotate(${rot} ${x} ${y})" style="user-select:none;">${ch}</text>`
+    );
+  }
+
+  const svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bgA}"/><stop offset="100%" stop-color="${bgB}"/></linearGradient></defs>`,
+    `<rect width="100%" height="100%" rx="6" fill="url(#g)"/>`,
+    ...noiseDots,
+    ...noiseLines.slice(0, 3),
+    ...charsSvg,
+    ...noiseLines.slice(3),
+    '</svg>'
+  ].join('');
+
+  return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+}
 
 function generateAccessToken(user) {
   return jwt.sign(
@@ -26,40 +116,104 @@ function generateAccessToken(user) {
 }
 
 function generateCaptcha() {
-  const a = Math.floor(Math.random() * 12) + 2;
-  const b = Math.floor(Math.random() * 9) + 1;
-  const isSum = Math.random() >= 0.4;
-  const answer = isSum ? a + b : a - b;
-  const question = isSum ? `¿Cuanto es ${a} + ${b}?` : `¿Cuanto es ${a} - ${b}?`;
+  const recaptcha = getRecaptchaConfig();
+  if (recaptcha.enabled) {
+    return {
+      provider: 'recaptcha_v2',
+      siteKey: recaptcha.siteKey
+    };
+  }
+
+  let code = '';
+  for (let i = 0; i < CAPTCHA_LENGTH; i += 1) {
+    code += CAPTCHA_ALPHABET[crypto.randomInt(0, CAPTCHA_ALPHABET.length)];
+  }
+
+  const jti = uuidv4();
+  const salt = crypto.randomBytes(12).toString('hex');
+  const answerHash = hashCaptchaAnswer(code, salt);
 
   const captchaToken = jwt.sign(
-    { answer: String(answer), type: 'captcha' },
+    { type: 'captcha_svg', jti, salt, answerHash },
     getJwtSecret(),
     { expiresIn: '5m' }
   );
 
-  return { captchaToken, question };
+  return {
+    provider: 'svg',
+    captchaToken,
+    imageDataUrl: buildCaptchaSvg(code),
+    length: CAPTCHA_LENGTH
+  };
 }
 
-function verifyCaptcha(captchaToken, captchaAnswer) {
+async function verifyRecaptchaToken(recaptchaToken, ipOrigen, fetchImpl = fetch) {
+  const recaptcha = getRecaptchaConfig();
+  if (!recaptchaToken || !String(recaptchaToken).trim()) {
+    throw new AppError('Debes completar la verificacion reCAPTCHA ("No soy un robot")', 400);
+  }
+  const params = new URLSearchParams();
+  params.set('secret', recaptcha.secretKey);
+  params.set('response', String(recaptchaToken).trim());
+  if (ipOrigen) params.set('remoteip', String(ipOrigen));
+
+  let data;
+  try {
+    const resp = await fetchImpl('https://www.google.com/recaptcha/api/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString()
+    });
+    data = await resp.json();
+  } catch {
+    throw new AppError('No se pudo validar reCAPTCHA en este momento. Intenta nuevamente.', 503);
+  }
+
+  if (!data?.success) {
+    throw new AppError('Verificacion reCAPTCHA invalida o expirada. Intenta nuevamente.', 400);
+  }
+}
+
+async function verifyCaptcha(captchaToken, captchaAnswer, recaptchaToken = null, ipOrigen = null, fetchImpl = fetch) {
+  const recaptcha = getRecaptchaConfig();
+  if (recaptcha.enabled) {
+    await verifyRecaptchaToken(recaptchaToken || captchaAnswer, ipOrigen, fetchImpl);
+    return;
+  }
+
   if (!captchaToken || captchaAnswer === undefined || captchaAnswer === null || String(captchaAnswer).trim() === '') {
-    throw new AppError('Debes completar la verificacion de seguridad', 400);
+    throw new AppError('Debes ingresar el codigo de la imagen de seguridad', 400);
   }
 
   let decoded;
   try {
     decoded = jwt.verify(captchaToken, getJwtSecret());
   } catch {
-    throw new AppError('La verificacion de seguridad expiro. Recarga el reto.', 400);
+    throw new AppError('El codigo de seguridad expiro. Genera una nueva imagen.', 400);
   }
 
-  if (decoded.type !== 'captcha' || String(captchaAnswer).trim() !== decoded.answer) {
-    throw new AppError('Respuesta de verificacion de seguridad incorrecta', 400);
+  if (decoded.type !== 'captcha_svg' || !decoded.jti || !decoded.salt || !decoded.answerHash) {
+    throw new AppError('Token de verificacion de seguridad invalido. Recarga la imagen.', 400);
+  }
+
+  pruneUsedCaptchaNonces();
+  if (usedCaptchaNonces.has(decoded.jti)) {
+    throw new AppError('Este codigo de seguridad ya fue utilizado. Genera uno nuevo.', 400);
+  }
+  // Marcar como consumido inmediatamente (un solo uso, evita reintentos por fuerza bruta sobre el mismo reto)
+  const expMs = decoded.exp ? decoded.exp * 1000 : Date.now() + CAPTCHA_TTL_MS;
+  usedCaptchaNonces.set(decoded.jti, expMs);
+
+  const candidateHash = hashCaptchaAnswer(captchaAnswer, decoded.salt);
+  const expectedBuf = Buffer.from(decoded.answerHash, 'hex');
+  const candidateBuf = Buffer.from(candidateHash, 'hex');
+  if (expectedBuf.length !== candidateBuf.length || !crypto.timingSafeEqual(expectedBuf, candidateBuf)) {
+    throw new AppError('Codigo de verificacion incorrecto. Se genero un nuevo reto.', 400);
   }
 }
 
-async function register({ nombre, apellido, email, password, telefono = null, documentoIdentidad = null, captchaToken, captchaAnswer }, ipOrigen) {
-  verifyCaptcha(captchaToken, captchaAnswer);
+async function register({ nombre, apellido, email, password, telefono = null, documentoIdentidad = null, captchaToken, captchaAnswer, recaptchaToken = null }, ipOrigen) {
+  await verifyCaptcha(captchaToken, captchaAnswer, recaptchaToken, ipOrigen);
 
   if (!nombre || !apellido || !email || !password) {
     throw new AppError('Nombre, apellido, correo y contrasena son obligatorios', 400);
@@ -130,8 +284,8 @@ async function register({ nombre, apellido, email, password, telefono = null, do
   return { user, token };
 }
 
-async function login({ email, password, captchaToken, captchaAnswer }, ipOrigen) {
-  verifyCaptcha(captchaToken, captchaAnswer);
+async function login({ email, password, captchaToken, captchaAnswer, recaptchaToken = null }, ipOrigen) {
+  await verifyCaptcha(captchaToken, captchaAnswer, recaptchaToken, ipOrigen);
 
   if (!email || !password) {
     throw new AppError('Correo y contrasena son obligatorios', 400);
@@ -283,8 +437,8 @@ async function updateProfile(usuarioId, { nombre, apellido, telefono, passwordAc
   return getProfile(usuarioId);
 }
 
-async function requestPasswordReset({ email, captchaToken, captchaAnswer }, ipOrigen) {
-  verifyCaptcha(captchaToken, captchaAnswer);
+async function requestPasswordReset({ email, captchaToken, captchaAnswer, recaptchaToken = null }, ipOrigen) {
+  await verifyCaptcha(captchaToken, captchaAnswer, recaptchaToken, ipOrigen);
 
   if (!email || !email.trim()) {
     throw new AppError('Ingresa tu correo electronico', 400);
@@ -401,6 +555,8 @@ async function logout(usuarioId, ipOrigen) {
 
 module.exports = {
   generateCaptcha,
+  verifyCaptcha,
+  hashCaptchaAnswer,
   register,
   login,
   getProfile,

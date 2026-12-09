@@ -10,13 +10,19 @@ const { v4: uuidv4 } = require('uuid');
 const { pool } = require('../src/config/database');
 const { ensureDatabaseUpgrades } = require('../src/config/schemaUpgrade');
 const { getJwtSecret } = require('../src/middlewares/authMiddleware');
+const { hashCaptchaAnswer } = require('../src/services/authService');
 const app = require('../src/app');
 const http = require('node:http');
 
-function solveCaptchaQuestion(question) {
-  const m = String(question).match(/(\d+)\s*([+-])\s*(\d+)/);
-  if (!m) throw new Error(`No se pudo resolver captcha: ${question}`);
-  return m[2] === '+' ? Number(m[1]) + Number(m[3]) : Number(m[1]) - Number(m[3]);
+function buildSignedTestCaptcha() {
+  const code = 'K7M9P2';
+  const salt = uuidv4().slice(0, 12);
+  const captchaToken = jwt.sign(
+    { type: 'captcha_svg', jti: uuidv4(), salt, answerHash: hashCaptchaAnswer(code, salt) },
+    getJwtSecret(),
+    { expiresIn: '5m' }
+  );
+  return { captchaToken, captchaAnswer: code };
 }
 
 async function runVerification() {
@@ -51,15 +57,14 @@ async function runVerification() {
     );
     createdIds.users.push(id);
 
-    const cap = await req('/auth/captcha');
-    const answer = solveCaptchaQuestion(cap.body.data.question);
+    const { captchaToken, captchaAnswer } = buildSignedTestCaptcha();
     const loginRes = await req('/auth/login', {
       method: 'POST',
       body: JSON.stringify({
         email,
         password: pass,
-        captchaToken: cap.body.data.captchaToken,
-        captchaAnswer: answer
+        captchaToken,
+        captchaAnswer
       })
     });
     assert.equal(loginRes.status, 200, `Login fallido para ${roleName}`);
@@ -67,23 +72,52 @@ async function runVerification() {
   }
 
   try {
+    // 0. SEG-03: CAPTCHA visual SVG sin texto plano y de un solo uso
+    const liveCap = await req('/auth/captcha');
+    assert.equal(liveCap.status, 200);
+    assert.equal(liveCap.body.data.provider, 'svg');
+    assert.equal(liveCap.body.data.question, undefined);
+    assert.ok(String(liveCap.body.data.imageDataUrl || '').startsWith('data:image/svg+xml;base64,'));
+
     const admin = await createTestUser('ADMIN', 1, 'adm');
     const prov = await createTestUser('PROVEEDOR', 6, 'prov');
     const prov2 = await createTestUser('PROVEEDOR', 6, 'prov2');
     const client = await createTestUser('CLIENTE', 5, 'cli');
 
-    // 1. SEG-03: forgot-password no debe exponer codigo_demo en JSON
-    const capForgot = await req('/auth/captcha');
+    // Verificar rechazo de CAPTCHA erroneo y bloqueo de replay sobre mismo token
+    const badLoginCap = await req('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: client.email,
+        password: client.pass,
+        captchaToken: liveCap.body.data.captchaToken,
+        captchaAnswer: '000000'
+      })
+    });
+    assert.equal(badLoginCap.status, 400);
+
+    // 1. SEG-03: forgot-password no debe exponer codigo_demo en JSON y CAPTCHA es de un solo uso
+    const capForgot = buildSignedTestCaptcha();
     const forgotRes = await req('/auth/forgot-password', {
       method: 'POST',
       body: JSON.stringify({
         email: client.email,
-        captchaToken: capForgot.body.data.captchaToken,
-        captchaAnswer: solveCaptchaQuestion(capForgot.body.data.question)
+        captchaToken: capForgot.captchaToken,
+        captchaAnswer: capForgot.captchaAnswer
       })
     });
     assert.equal(forgotRes.status, 200);
     assert.equal(forgotRes.body.data.codigo_demo, undefined);
+
+    const replayForgot = await req('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: client.email,
+        captchaToken: capForgot.captchaToken,
+        captchaAnswer: capForgot.captchaAnswer
+      })
+    });
+    assert.equal(replayForgot.status, 400);
 
     // 2. SEG-09 & TST-06: Solo PROVEEDOR registra libros; ADMIN y CLIENTE reciben 403 al crear
     const [formats] = await pool.query("SELECT id FROM formatos WHERE codigo = 'DIGITAL' LIMIT 1");
@@ -391,6 +425,79 @@ async function runVerification() {
     assert.equal(provDashAfter.body.data.proveedor.comision_libreria_vigente, 17);
     assert.equal(provDashAfter.body.data.proveedor.estado_propuesta_porcentaje, 'APROBADA');
 
+    // 4c. SEG-04 & API-02: Cupones propios del proveedor con aislamiento estricto
+    const clientProvCouponDenied = await req('/coupons/provider/my', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${client.token}` },
+      body: JSON.stringify({ codigo: `CLI${ts}`, tipo: 'PORCENTAJE', valor: 10 })
+    });
+    assert.equal(clientProvCouponDenied.status, 403);
+
+    const adminProvCouponDenied = await req('/coupons/provider/my', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${admin.token}` },
+      body: JSON.stringify({ codigo: `ADM${ts}`, tipo: 'PORCENTAJE', valor: 10 })
+    });
+    assert.equal(adminProvCouponDenied.status, 403);
+
+    const provCouponCode = `PRV${String(ts).slice(-6)}`;
+    const provCreateCoupon = await req('/coupons/provider/my', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${prov.token}` },
+      body: JSON.stringify({
+        codigo: provCouponCode,
+        tipo: 'PORCENTAJE',
+        valor: 15,
+        monto_minimo: 0,
+        usos_maximos: 10,
+        usos_por_usuario: 1,
+        descripcion: 'Cupon E2E proveedor'
+      })
+    });
+    assert.equal(provCreateCoupon.status, 201);
+    const provCouponId = provCreateCoupon.body.data.id;
+    createdIds.coupons.push(provCouponId);
+    assert.equal(Number(provCreateCoupon.body.data.proveedor_id), Number(supplierIdForPct));
+
+    // Otro proveedor NO puede modificar ni eliminar el cupon de prov (403)
+    const prov2UpdateDenied = await req(`/coupons/provider/my/${provCouponId}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${prov2.token}` },
+      body: JSON.stringify({ activo: 0 })
+    });
+    assert.equal(prov2UpdateDenied.status, 403);
+
+    const prov2DeleteDenied = await req(`/coupons/provider/my/${provCouponId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${prov2.token}` }
+    });
+    assert.equal(prov2DeleteDenied.status, 403);
+
+    // Cliente con carrito vacio (sin obras del proveedor) recibe 400 al intentar validar el cupon del proveedor
+    await req('/cart', { method: 'DELETE', headers: { Authorization: `Bearer ${client.token}` } });
+    const emptyCartCoupon = await req('/coupons/validate', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${client.token}` },
+      body: JSON.stringify({ codigo: provCouponCode, subtotal: 40000 })
+    });
+    assert.equal(emptyCartCoupon.status, 400);
+
+    // Con libro del proveedor en carrito, el cupon valida correctamente (15% sobre $40.000 = $6.000)
+    await req('/cart', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${client.token}` },
+      body: JSON.stringify({ libro_id: bookId, tipo_operacion: 'COMPRA', formato_elegido: 'DIGITAL', cantidad: 1 })
+    });
+    const validProvCoupon = await req('/coupons/validate', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${client.token}` },
+      body: JSON.stringify({ codigo: provCouponCode, subtotal: 40000 })
+    });
+    assert.equal(validProvCoupon.status, 200);
+    assert.equal(validProvCoupon.body.data.alcance, 'PROVEEDOR');
+    assert.equal(validProvCoupon.body.data.descuento, 6000);
+    await req('/cart', { method: 'DELETE', headers: { Authorization: `Bearer ${client.token}` } });
+
     // 5. SEG-03: Logout invalida token inmediatamente
     const logoutRes = await req('/auth/logout', {
       method: 'POST',
@@ -416,6 +523,9 @@ async function runVerification() {
       await pool.query('DELETE FROM pagos WHERE pedido_id = ?', [oid]);
       await pool.query('DELETE FROM regalias_proveedor WHERE pedido_id = ?', [oid]);
       await pool.query('DELETE FROM pedidos WHERE id = ?', [oid]);
+    }
+    for (const cid of createdIds.coupons) {
+      await pool.query('DELETE FROM cupones WHERE id = ?', [cid]);
     }
     for (const bid of createdIds.books) {
       await pool.query('DELETE FROM movimientos_inventario WHERE libro_id = ?', [bid]);

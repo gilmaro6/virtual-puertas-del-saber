@@ -99,6 +99,33 @@ function calculateOrderRoyaltyAllocations(order, details = []) {
     return [];
   }
 
+  // Si el cupon aplicado pertenece a un proveedor especifico, el descuento lo absorben unicamente las obras de ese proveedor
+  const scopedProviderId = order?.cupon_proveedor_id ? Number(order.cupon_proveedor_id) : null;
+  const orderDiscount = Math.max(roundMoney(subtotalNum - effectiveTotal), 0);
+  if (scopedProviderId && orderDiscount > 0) {
+    const scopedItems = supplierItems.filter((it) => Number(it.proveedor_id) === scopedProviderId);
+    const scopedSubTotal = roundMoney(scopedItems.reduce((acc, it) => acc + (Number(it.subtotal) || 0), 0));
+    if (scopedSubTotal > 0) {
+      const scopedNetTarget = Math.max(roundMoney(scopedSubTotal - orderDiscount), 0);
+      const scopedFactor = scopedNetTarget / scopedSubTotal;
+      let scopedAllocated = 0;
+      let scopedSeen = 0;
+      return supplierItems.map((item) => {
+        const rawSub = roundMoney(item.subtotal || 0);
+        let netBruto = rawSub;
+        if (Number(item.proveedor_id) === scopedProviderId) {
+          scopedSeen += 1;
+          netBruto = scopedSeen === scopedItems.length
+            ? Math.max(roundMoney(scopedNetTarget - scopedAllocated), 0)
+            : roundMoney(rawSub * scopedFactor);
+          scopedAllocated = roundMoney(scopedAllocated + netBruto);
+        }
+        const split = calculateRoyaltySplit(netBruto, item.porcentaje_participacion ?? 80);
+        return { item, split };
+      }).filter((entry) => entry.split.valor_bruto > 0);
+    }
+  }
+
   const prorateFactor = subtotalNum > 0 ? Math.min(Math.max(effectiveTotal / subtotalNum, 0), 1) : 1;
   const totalSupplierGrossTarget = roundMoney(
     supplierItems.reduce((acc, it) => acc + (Number(it.subtotal) || 0), 0) * prorateFactor
@@ -147,7 +174,10 @@ async function resolveOrCreateUserSupplier(usuarioId) {
 
 async function recordRoyaltiesForOrder(connection, orderId) {
   const [orders] = await connection.query(
-    'SELECT id, subtotal, total, estado FROM pedidos WHERE id = ?',
+    `SELECT p.id, p.subtotal, p.total, p.estado, cup.proveedor_id AS cupon_proveedor_id
+     FROM pedidos p
+     LEFT JOIN cupones cup ON p.cupon_id = cup.id
+     WHERE p.id = ?`,
     [orderId]
   );
   if (orders.length === 0) return;

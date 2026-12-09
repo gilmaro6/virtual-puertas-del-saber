@@ -98,7 +98,14 @@ function applySidebarPermissions() {
     grp.classList.toggle('d-none', !visibleGroups.has(grp.dataset.group));
   });
 
-  if (firstVisibleSection) {
+  const requestedHash = (window.location.hash || '').replace(/^#/, '');
+  const hashBtn = requestedHash
+    ? document.querySelector(`#adminSidebarNav .admin-nav-btn[data-section="${requestedHash}"]:not(.d-none)`)
+    : null;
+
+  if (hashBtn) {
+    switchAdminSection(requestedHash);
+  } else if (firstVisibleSection) {
     switchAdminSection(firstVisibleSection);
   }
 
@@ -1590,6 +1597,9 @@ async function loadCoupons() {
     <tr>
       <td>
         <strong>${c.codigo}</strong>
+        <span class="badge ms-1 bg-${c.proveedor_id ? 'info-subtle text-dark border' : 'primary-subtle text-primary border'}" style="font-size: 0.68rem;">
+          ${c.proveedor_id ? `Proveedor: ${c.proveedor_nombre || `#${c.proveedor_id}`}` : 'Global'}
+        </span>
         ${c.descripcion ? `<br><small class="text-muted">${c.descripcion}</small>` : ''}
       </td>
       <td>${c.tipo === 'PORCENTAJE' ? `${Number(c.valor)}%` : formatCurrency(c.valor)}</td>

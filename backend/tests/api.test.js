@@ -19,8 +19,8 @@ const {
   calculateRoyaltySplit,
   calculateOrderRoyaltyAllocations
 } = require('../src/services/royaltyService');
-const { generateCaptcha } = require('../src/services/authService');
-const { calculateCouponDiscount } = require('../src/services/couponService');
+const { generateCaptcha, verifyCaptcha, hashCaptchaAnswer } = require('../src/services/authService');
+const { calculateCouponDiscount, calculateScopedCouponDiscount } = require('../src/services/couponService');
 const {
   getGatewayConfig,
   buildPreferenceItems,
@@ -176,12 +176,63 @@ test('validatePaymentDetails valida campos obligatorios de PSE', () => {
   assert.ok(pse.cus_simulado.startsWith('CUS-'));
 });
 
-test('generateCaptcha genera pregunta y token JWT verificable con getJwtSecret', () => {
-  const captcha = generateCaptcha();
-  assert.ok(captcha.question.includes('?'));
-  const decoded = jwt.verify(captcha.captchaToken, getJwtSecret());
-  assert.equal(decoded.type, 'captcha');
-  assert.ok(decoded.answer !== undefined);
+test('generateCaptcha y verifyCaptcha generan SVG distorsionado de un solo uso sin exponer texto plano y soportan reCAPTCHA v2', async () => {
+  const prevSite = process.env.RECAPTCHA_SITE_KEY;
+  const prevSecret = process.env.RECAPTCHA_SECRET_KEY;
+  delete process.env.RECAPTCHA_SITE_KEY;
+  delete process.env.RECAPTCHA_SECRET_KEY;
+
+  try {
+    const captcha = generateCaptcha();
+    assert.equal(captcha.provider, 'svg');
+    assert.equal(captcha.question, undefined);
+    assert.ok(captcha.imageDataUrl.startsWith('data:image/svg+xml;base64,'));
+    const decoded = jwt.verify(captcha.captchaToken, getJwtSecret());
+    assert.equal(decoded.type, 'captcha_svg');
+    assert.equal(decoded.answer, undefined);
+    assert.ok(decoded.jti && decoded.salt && decoded.answerHash);
+
+    // Token firmado valido (insensible a mayusculas) y bloqueo de reutilizacion (un solo uso)
+    const salt = 'test-salt-01';
+    const validToken = jwt.sign(
+      { type: 'captcha_svg', jti: 'jti-valid-once', salt, answerHash: hashCaptchaAnswer('AB3K7M', salt) },
+      getJwtSecret(),
+      { expiresIn: '5m' }
+    );
+    await verifyCaptcha(validToken, 'ab3k7m');
+    await assert.rejects(() => verifyCaptcha(validToken, 'AB3K7M'), (err) => err.statusCode === 400);
+
+    // Respuesta incorrecta rechaza y quema el token
+    const badAttemptToken = jwt.sign(
+      { type: 'captcha_svg', jti: 'jti-wrong-once', salt, answerHash: hashCaptchaAnswer('XY9P2Q', salt) },
+      getJwtSecret(),
+      { expiresIn: '5m' }
+    );
+    await assert.rejects(() => verifyCaptcha(badAttemptToken, 'ZZZZZZ'), (err) => err.statusCode === 400);
+    await assert.rejects(() => verifyCaptcha(badAttemptToken, 'XY9P2Q'), (err) => err.statusCode === 400);
+
+    // Modo Google reCAPTCHA v2 cuando se configuran llaves
+    process.env.RECAPTCHA_SITE_KEY = 'site-key-test';
+    process.env.RECAPTCHA_SECRET_KEY = 'secret-key-test';
+    const rc = generateCaptcha();
+    assert.equal(rc.provider, 'recaptcha_v2');
+    assert.equal(rc.siteKey, 'site-key-test');
+
+    await verifyCaptcha(null, null, 'valid-rc-token', '127.0.0.1', async () => ({
+      json: async () => ({ success: true })
+    }));
+    await assert.rejects(
+      () => verifyCaptcha(null, null, 'invalid-rc-token', '127.0.0.1', async () => ({
+        json: async () => ({ success: false })
+      })),
+      (err) => err.statusCode === 400
+    );
+  } finally {
+    if (prevSite !== undefined) process.env.RECAPTCHA_SITE_KEY = prevSite;
+    else delete process.env.RECAPTCHA_SITE_KEY;
+    if (prevSecret !== undefined) process.env.RECAPTCHA_SECRET_KEY = prevSecret;
+    else delete process.env.RECAPTCHA_SECRET_KEY;
+  }
 });
 
 test('calculateCouponDiscount aplica descuento porcentual y monto fijo correctamente', () => {
@@ -403,6 +454,46 @@ test('Negociacion de porcentaje de ganancia: valida propuesta del proveedor y de
   });
   assert.equal(approvedCounter.nextStatus, 'APROBADA');
   assert.equal(approvedCounter.nextAcceptedPct, 82.5);
+});
+
+test('Cupones de proveedor aplican solo a sus propias obras y no reducen regalias de otros proveedores (API-02/SEG-04)', () => {
+  const provCoupon = {
+    codigo: 'PROV20',
+    proveedor_id: 3,
+    tipo: 'PORCENTAJE',
+    valor: 20,
+    monto_minimo: 0,
+    usos_maximos: 10,
+    usos_actuales: 0,
+    fecha_expiracion: null,
+    activo: 1
+  };
+
+  // Carrito sin libros del proveedor 3 -> rechazado (400)
+  assert.throws(
+    () => calculateScopedCouponDiscount(provCoupon, 100000, 0),
+    (err) => err.statusCode === 400
+  );
+
+  // Carrito mixto: $50.000 proveedor 3 + $50.000 proveedor 2 = $100.000 -> 20% solo sobre $50.000 = $10.000
+  const scoped = calculateScopedCouponDiscount(provCoupon, 100000, 50000);
+  assert.equal(scoped.descuento, 10000);
+  assert.equal(scoped.base_aplicada, 50000);
+  assert.equal(scoped.total_con_descuento, 90000);
+
+  // Regalias en carrito mixto: proveedor 3 absorbe los $10.000 (bruto $40.000), proveedor 2 conserva sus $50.000 integros
+  const mixedAllocs = calculateOrderRoyaltyAllocations(
+    { subtotal: 100000, total: 90000, cupon_proveedor_id: 3 },
+    [
+      { detalle_id: 'd1', libro_id: 'l1', proveedor_id: 3, porcentaje_participacion: 80, subtotal: 50000 },
+      { detalle_id: 'd2', libro_id: 'l2', proveedor_id: 2, porcentaje_participacion: 80, subtotal: 50000 }
+    ]
+  );
+  assert.equal(mixedAllocs.length, 2);
+  assert.equal(mixedAllocs[0].split.valor_bruto, 40000);
+  assert.equal(mixedAllocs[0].split.monto_proveedor, 32000);
+  assert.equal(mixedAllocs[1].split.valor_bruto, 50000);
+  assert.equal(mixedAllocs[1].split.monto_proveedor, 40000);
 });
 
 test('Mercado Pago Sandbox service crea preferencias y verifica respuestas exitosas y rechazadas (PROD-01/TST-03)', async () => {

@@ -343,8 +343,38 @@ const openApiSpec = {
       post: {
         tags: ['Cupones'],
         security: [{ BearerAuth: [] }],
-        summary: 'Validar codigo de cupon sobre el subtotal del carrito',
+        summary: 'Validar codigo de cupon (global o acotado al proveedor emisor) sobre el carrito',
         responses: { 200: { description: 'Descuento calculado' }, 400: { description: 'Cupon no aplicable' } }
+      }
+    },
+    '/coupons/provider/my': {
+      get: {
+        tags: ['Cupones'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Listar cupones promocionales propios del proveedor (permiso CUPONES_PROVEEDOR_GESTIONAR)',
+        responses: { 200: { description: 'Listado de cupones del proveedor' } }
+      },
+      post: {
+        tags: ['Cupones'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Crear cupon promocional aplicable unicamente sobre los libros del proveedor autenticado',
+        responses: { 201: { description: 'Cupon de proveedor creado' } }
+      }
+    },
+    '/coupons/provider/my/{id}': {
+      put: {
+        tags: ['Cupones'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Actualizar o activar/desactivar cupon propio del proveedor',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: { 200: { description: 'Cupon actualizado' }, 403: { description: 'Cupon no pertenece al proveedor' } }
+      },
+      delete: {
+        tags: ['Cupones'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Eliminar cupon propio del proveedor',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: { 200: { description: 'Cupon eliminado' }, 403: { description: 'Cupon no pertenece al proveedor' } }
       }
     },
     '/orders': {

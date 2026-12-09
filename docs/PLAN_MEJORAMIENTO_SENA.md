@@ -8,14 +8,14 @@ Documento técnico consolidado de controles de seguridad, integridad relacional,
 
 ### 1.1 Controles implementados en autenticación (`SEG-03`)
 - **Hash de contraseñas:** `bcryptjs` con factor de costo `10`.
-- **Anti-bot en autenticación:** CAPTCHA matemático firmado con JWT (`POST /api/auth/login`, `POST /api/auth/register`, `POST /api/auth/forgot-password`).
+- **Anti-bot en autenticación:** CAPTCHA visual SVG distorsionado de 6 caracteres de **un solo uso** (hash SHA-256 salado + `jti` anti-replay, sin exponer texto plano en la respuesta ni en el JWT) con soporte nativo para Google reCAPTCHA v2 (`RECAPTCHA_SITE_KEY`/`RECAPTCHA_SECRET_KEY`) en `POST /api/auth/login`, `POST /api/auth/register` y `POST /api/auth/forgot-password`.
 - **Bloqueo por fuerza bruta:** bloqueo automático de cuenta tras 5 intentos fallidos consecutivos (`intentos_fallidos` + `estado = 'BLOQUEADO'`).
 - **Revocación real de sesiones (`token_version`):** columna `usuarios.token_version` validada en `verifyToken` ([authMiddleware.js](../backend/src/middlewares/authMiddleware.js)). Al cerrar sesión (`POST /api/auth/logout`), cambiar contraseña, restablecer clave, modificar rol/estado o actualizar permisos individuales de un usuario, se incrementa `token_version` y cualquier JWT anterior es rechazado con `401 Unauthorized`.
 - **Recuperación de contraseña sin fuga de OTP:** `POST /api/auth/forgot-password` genera código numérico aleatorio de 6 dígitos con `crypto.randomInt`, almacena su hash SHA-256 con vigencia de 15 minutos en `tokens_sesion`, **nunca** devuelve el código en la respuesta JSON HTTP y responde de forma uniforme para evitar enumeración de correos.
 
 ### 1.2 Regla de publicación exclusiva y gestión operativa del proveedor (`SEG-09`)
 - **Publicación exclusiva por proveedor:** únicamente el rol **`PROVEEDOR`** (permiso `PUBLICAR_LIBROS_PROPIOS`) puede registrar y editar la información de sus libros mediante `/api/books/my-publications`, incluyendo la creación de **categorías, autores, editoriales y formatos** necesarios al publicar (`POST /api/books/categories`, `/authors`, `/publishers`, `/formats`).
-- **Portal de Proveedor integrado:** interfaz operativa sobre la página principal con 4 módulos: *Mis Obras y Publicar*, *Pedidos Recibidos* (`GET /api/orders/provider/my` y `PATCH /api/orders/provider/:id/status`), *Trazabilidad de Obras* y *Mis Ganancias y Pagos*.
+- **Portal de Proveedor con menú lateral dinámico por permisos:** interfaz operativa con barra lateral izquierda alineada al panel administrativo donde cada módulo se habilita como objeto según sus permisos granulares (`PUBLICAR_LIBROS_PROPIOS`, `PROVEEDOR_PEDIDOS_GESTIONAR`, `PROVEEDOR_TRAZABILIDAD_VER`, `CUPONES_PROVEEDOR_GESTIONAR`, `PROVEEDOR_GANANCIAS_VER` y módulos adicionales asignados desde Roles y Permisos).
 - **Blindaje de segregación en código y BD:**
   - Los roles **`ADMIN`** y **`BIBLIOTECARIO`** tienen revocados `CATALOGO_CREAR` y `CATALOGO_EDITAR` en [init.sql](../backend/database/init.sql) y [schemaUpgrade.js](../backend/src/config/schemaUpgrade.js).
   - Además, [roleService.js](../backend/src/services/roleService.js) bloquea con `400 Bad Request` cualquier intento de reasignar `CATALOGO_CREAR`, `CATALOGO_EDITAR` o permisos de `Cliente`/`Publicaciones` al rol `ADMIN` (y `CATALOGO_CREAR`/`CATALOGO_EDITAR` a `BIBLIOTECARIO`), tanto a nivel de rol (`PUT /api/roles/:id/permissions`) como de usuario individual (`PUT /api/users/:id/permissions`).
@@ -33,9 +33,10 @@ Documento técnico consolidado de controles de seguridad, integridad relacional,
 | Crear libro directo sin flujo proveedor | `POST /api/books` | ❌ 401 | ❌ 403 | ❌ 403 | ❌ 403 | ❌ 403 | ❌ 403 |
 | Aprobar / rechazar / moderar libro | `PATCH /api/books/:id/approval` | ❌ 401 | ❌ 403 | ❌ 403 | ❌ 403 | ✅ 200 | ✅ 200 |
 | Carrito, cupones y checkout Mercado Pago | `/api/cart`, `/api/coupons/validate`, `POST /api/orders/checkout/mercadopago` | ❌ 401 | ✅ 200/201 | ❌ 403 | ❌ 403 | ❌ 403 | ❌ 403 |
-| Pedidos recibidos y despacho del proveedor | `GET /api/orders/provider/my`, `PATCH /api/orders/provider/:id/status` | ❌ 401 | ❌ 403 | ✅ (solo propios, progresión estricta) | ❌ 403 | ❌ 403 | ❌ 403 |
+| Pedidos recibidos y despacho del proveedor | `GET /api/orders/provider/my`, `PATCH /api/orders/provider/:id/status` | ❌ 401 | ❌ 403 | ✅ (`PROVEEDOR_PEDIDOS_GESTIONAR`, solo propios) | ❌ 403 | ❌ 403 | ❌ 403 |
+| Cupones promocionales del proveedor | `/api/coupons/provider/my*` | ❌ 401 | ❌ 403 | ✅ (`CUPONES_PROVEEDOR_GESTIONAR`, solo sus libros) | ❌ 403 | ❌ 403 | ❌ 403 |
 | Biblioteca Digital y Visor Seguro | `GET /api/orders/library/my`, `GET /api/orders/reader/:bookId` | ❌ 401 | ✅ (solo `DIGITAL` pagado o alquiler vigente) | ✅ (solo obras propias) | ❌ 403 | ✅ (moderación) | ✅ (moderación) |
-| Trazabilidad, regalías y propuesta de % propio | `GET /api/royalties/my`, `POST /api/royalties/my/percentage-proposal` | ❌ 401 | ❌ 403 | ✅ (solo propios; no modifica % vigente) | ❌ 403 | ❌ 403 (solo trazabilidad) | ❌ 403 (solo trazabilidad) |
+| Trazabilidad, regalías y propuesta de % propio | `GET /api/royalties/my`, `POST /api/royalties/my/percentage-proposal` | ❌ 401 | ❌ 403 | ✅ (`PROVEEDOR_GANANCIAS_VER` / `PROVEEDOR_TRAZABILIDAD_VER`) | ❌ 403 | ❌ 403 (solo trazabilidad) | ❌ 403 (solo trazabilidad) |
 | Aprobar / rechazar propuesta de % de proveedor | `PATCH /api/royalties/admin/suppliers/:id/percentage-decision` | ❌ 401 | ❌ 403 | ❌ 403 | ❌ 403 | ✅ 200 | ✅ 200 |
 | Liquidar pagos a proveedores | `POST /api/royalties/admin/settlements` | ❌ 401 | ❌ 403 | ❌ 403 | ❌ 403 | ✅ 201 | ✅ 201 |
 | Gestión de usuarios | `GET/PUT /api/users` | ❌ 401 | ❌ 403 | ❌ 403 | ✅ 200 | ❌ 403 (proyección mínima si gestiona proveedores) | ✅ 200 |
@@ -53,6 +54,7 @@ Documento técnico consolidado de controles de seguridad, integridad relacional,
    - **Compra Física (`COMPRA` + `FISICO`):** valida y descuenta `stock_fisico`, exige dirección y ciudad de envío, **no** habilita lectura en el visor digital (`403`) y queda en estado `PAGADO` para gestión logística del proveedor (`PAGADO → EN_PREPARACION → ENVIADO → ENTREGADO`, sin retrocesos).
 3. **Reglas de cupones ([couponService.js](../backend/src/services/couponService.js)):**
    - Tipos válidos: `PORCENTAJE` (`0 < valor <= 100`) y `MONTO_FIJO` (`valor > 0`, acotado al subtotal).
+   - **Alcance global vs. por proveedor (`cupones.proveedor_id`):** los cupones del administrador (`proveedor_id IS NULL`) aplican a toda la orden; los cupones creados por un proveedor (`CUPONES_PROVEEDOR_GESTIONAR`) aplican **exclusivamente** sobre el subtotal de las obras de ese proveedor, sin afectar las regalías de otros proveedores en carritos mixtos.
    - Verificación atómica en transacción (`FOR UPDATE`): estado `activo`, `fecha_expiracion`, `monto_minimo`, tope global `usos_actuales < usos_maximos` y tope individual `usos_por_usuario` en `cupon_usos`. Al cancelar o rechazar un pago pendiente se libera el cupón.
 4. **Distribución exacta entre ganancia del proveedor y comisión de la librería ([royaltyService.js](../backend/src/services/royaltyService.js)):**
    - Base neta prorrateada: cuando aplica un cupón de descuento, el total neto real (`order.total = subtotal - descuento`) se prorratea entre los ítems del pedido mediante `calculateOrderRoyaltyAllocations`, ajustando el residuo de redondeo en el último ítem (`SUM(valor_bruto) === order.total`).
@@ -86,7 +88,7 @@ Documento técnico consolidado de controles de seguridad, integridad relacional,
 ## 4. Pruebas Automatizadas de Autenticación, Autorización y Negocio (`TST-06`)
 
 1. **Suite unitaria y HTTP Express ([api.test.js](../backend/tests/api.test.js)):**
-   - Ejecución: `npm test` (en `backend/`) -> **23/23 pruebas aprobadas**.
+   - Ejecución: `npm test` (en `backend/`) -> **24/24 pruebas aprobadas**.
    - Cubre matriz RBAC (`requirePermission`, `optionalVerifyToken`, `requireRole`), bloqueo de métodos simulados (`TARJETA`, `PSE`, `TRANSFERENCIA`, `EFECTIVO`) y anti-tampering en `validateOrderPayload`, `resolveChosenFormat`, `resolveRentalDays`, `calculateRentalTotal`, validaciones de cupones/documentos, prorrateo exacto de regalías y servicio Mercado Pago (creación de preferencia, búsqueda por referencia, pago aprobado y pago rechazado).
 2. **Suite E2E contra MySQL y API real de Mercado Pago ([e2e_sena_verification.js](../backend/tests/e2e_sena_verification.js)):**
    - Ejecución: `node -r dotenv/config tests/e2e_sena_verification.js` -> **`E2E_SENA_VERIFICATION_OK`**.
