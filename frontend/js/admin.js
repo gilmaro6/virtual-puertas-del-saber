@@ -515,7 +515,7 @@ async function loadSuppliers() {
         <td class="small">${s.usuario_email ? `${s.usuario_email} (${s.usuario_rol})` : '<span class="text-muted">Externo</span>'}</td>
         <td class="small">
           <strong>${Number(s.porcentaje_participacion ?? 80)}%</strong>
-          ${s.banco_billetera ? `<br><span class="text-muted">${s.banco_billetera} · ${s.numero_cuenta || '-'}</span>` : '<br><span class="text-muted">Sin cuenta</span>'}
+          ${s.banco_billetera ? `<br><span class="text-muted">${s.banco_billetera} · ${s.numero_cuenta_enmascarada || s.numero_cuenta || '-'}</span>` : '<br><span class="text-muted">Sin cuenta</span>'}
         </td>
         <td><span class="badge bg-light text-dark border">${s.total_libros || 0}</span></td>
         <td><span class="badge bg-${s.activo ? 'success' : 'secondary'}">${s.activo ? 'ACTIVO' : 'INACTIVO'}</span></td>
@@ -1135,7 +1135,7 @@ async function loadUsers(q = '') {
   const supUserSelect = document.getElementById('supplierUsuarioId');
   if (supUserSelect) {
     supUserSelect.innerHTML = '<option value="">Sin usuario vinculado (proveedor externo)</option>' +
-      cachedUsers.map((u) => `<option value="${u.id}">${u.nombre} ${u.apellido} (${u.email} · ${u.rol})</option>`).join('');
+      cachedUsers.map((u) => `<option value="${u.id}">${u.nombre} ${u.apellido} (${u.email ? `${u.email} · ` : ''}${u.rol})</option>`).join('');
   }
 
   if (!hasPerm('USUARIOS_VER')) return;
@@ -1692,8 +1692,8 @@ async function loadSettlements() {
         ? '<tr><td colspan="7" class="text-center text-muted py-3">No hay proveedores registrados.</td></tr>'
         : cachedSettlementSummaries.map((s) => {
             const pending = Number(s.saldo_pendiente) || 0;
-            const cuenta = s.banco_billetera && s.numero_cuenta
-              ? `${s.banco_billetera} (${s.numero_cuenta})`
+            const cuenta = s.banco_billetera && (s.numero_cuenta_enmascarada || s.numero_cuenta)
+              ? `${s.banco_billetera} (${s.numero_cuenta_enmascarada || s.numero_cuenta})`
               : '<span class="text-muted">Sin registrar</span>';
             return `
               <tr>

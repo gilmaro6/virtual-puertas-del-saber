@@ -30,7 +30,7 @@ async function updateUserPermissions(req, res, next) {
 
 async function listUsers(req, res, next) {
   try {
-    const users = await userService.listUsers(req.query);
+    const users = await userService.listUsers(req.query, req.user.permisos || []);
     res.status(200).json({ status: 'ok', data: users });
   } catch (error) {
     next(error);

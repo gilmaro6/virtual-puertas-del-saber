@@ -3,20 +3,30 @@ const { pool } = require('../config/database');
 const AppError = require('../utils/appError');
 const { logAudit } = require('./auditService');
 
-async function listUsers({ q = '' }) {
+async function listUsers({ q = '' }, userPerms = []) {
+  const hasFullAccess = userPerms.includes('USUARIOS_VER');
   const conditions = [];
   const params = [];
 
   if (q && q.trim()) {
     const term = `%${q.trim()}%`;
-    conditions.push('(nombre LIKE ? OR apellido LIKE ? OR email LIKE ? OR documento_identidad LIKE ?)');
-    params.push(term, term, term, term);
+    if (hasFullAccess) {
+      conditions.push('(nombre LIKE ? OR apellido LIKE ? OR email LIKE ? OR documento_identidad LIKE ?)');
+      params.push(term, term, term, term);
+    } else {
+      conditions.push('(nombre LIKE ? OR apellido LIKE ?)');
+      params.push(term, term);
+    }
   }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const selectColumns = hasFullAccess
+    ? `id, nombre, apellido, email, telefono, documento_identidad, rol,
+       email_verificado, estado, intentos_fallidos, ultimo_acceso, creado_en`
+    : 'id, nombre, apellido, rol, estado';
+
   const [rows] = await pool.query(
-    `SELECT id, nombre, apellido, email, telefono, documento_identidad, rol,
-            email_verificado, estado, intentos_fallidos, ultimo_acceso, creado_en
+    `SELECT ${selectColumns}
      FROM usuarios
      ${whereClause}
      ORDER BY creado_en DESC`,
@@ -62,10 +72,13 @@ async function updateUser(userId, data, adminId, ipOrigen) {
     }
   }
 
+  const resetSessionVersion = roleRows[0].nombre !== current.rol || nextEstado !== current.estado;
+
   await pool.query(
     `UPDATE usuarios
      SET email = ?, nombre = ?, apellido = ?, telefono = ?, documento_identidad = ?,
-         rol = ?, rol_id = ?, estado = ?, intentos_fallidos = ?
+         rol = ?, rol_id = ?, estado = ?, intentos_fallidos = ?,
+         token_version = CASE WHEN ? THEN token_version + 1 ELSE token_version END
      WHERE id = ?`,
     [
       nextEmail,
@@ -79,6 +92,7 @@ async function updateUser(userId, data, adminId, ipOrigen) {
       roleRows[0].id,
       nextEstado,
       resetAttempts,
+      resetSessionVersion ? 1 : 0,
       userId
     ]
   );
@@ -126,7 +140,7 @@ async function resetUserPassword(userId, { nueva_contrasena }, adminId, ipOrigen
 
   const passwordHash = await bcrypt.hash(nueva_contrasena, 10);
   await pool.query(
-    "UPDATE usuarios SET password_hash = ?, intentos_fallidos = 0, estado = 'ACTIVO' WHERE id = ?",
+    "UPDATE usuarios SET password_hash = ?, intentos_fallidos = 0, estado = 'ACTIVO', token_version = token_version + 1 WHERE id = ?",
     [passwordHash, userId]
   );
 

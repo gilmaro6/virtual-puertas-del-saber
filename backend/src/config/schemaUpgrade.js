@@ -55,6 +55,23 @@ async function ensureColumn(tableName, columnName, alterSql) {
   }
 }
 
+async function constraintExists(tableName, constraintName) {
+  const [rows] = await pool.query(
+    `SELECT 1 FROM information_schema.TABLE_CONSTRAINTS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ?
+     LIMIT 1`,
+    [tableName, constraintName]
+  );
+  return rows.length > 0;
+}
+
+async function ensureConstraint(tableName, constraintName, alterSql) {
+  const exists = await constraintExists(tableName, constraintName);
+  if (!exists) {
+    await pool.query(alterSql);
+  }
+}
+
 async function ensureDatabaseUpgrades() {
   // 0. Inicializar esquema base automaticamente si la base de datos esta vacia (ej. nube)
   await ensureBaseSchemaIfEmpty();
@@ -137,7 +154,82 @@ async function ensureDatabaseUpgrades() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
-  // 2. Columnas de trazabilidad y aprobacion editorial en libros
+  // Cupones por usuario y relacion en pedidos
+  await ensureColumn('cupones', 'usos_por_usuario', 'ALTER TABLE cupones ADD COLUMN usos_por_usuario INT NULL DEFAULT 1 AFTER usos_maximos');
+  await ensureColumn('pedidos', 'cupon_id', 'ALTER TABLE pedidos ADD COLUMN cupon_id INT NULL AFTER usuario_id');
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS cupon_usos (
+      id CHAR(36) NOT NULL,
+      cupon_id INT NOT NULL,
+      usuario_id CHAR(36) NOT NULL,
+      pedido_id CHAR(36) NOT NULL,
+      descuento_aplicado DECIMAL(10, 2) NOT NULL,
+      usado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uk_cupon_uso_pedido (pedido_id),
+      KEY idx_cupon_uso_usuario (cupon_id, usuario_id),
+      CONSTRAINT fk_cupon_uso_cupon
+        FOREIGN KEY (cupon_id) REFERENCES cupones (id)
+        ON DELETE RESTRICT ON UPDATE CASCADE,
+      CONSTRAINT fk_cupon_uso_usuario
+        FOREIGN KEY (usuario_id) REFERENCES usuarios (id)
+        ON DELETE RESTRICT ON UPDATE CASCADE,
+      CONSTRAINT fk_cupon_uso_pedido
+        FOREIGN KEY (pedido_id) REFERENCES pedidos (id)
+        ON DELETE CASCADE ON UPDATE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  // Integridad referencial en liquidaciones, regalias y pedidos.cupon_id
+  await ensureConstraint(
+    'liquidaciones_proveedores',
+    'fk_liquidaciones_proveedor',
+    'ALTER TABLE liquidaciones_proveedores ADD CONSTRAINT fk_liquidaciones_proveedor FOREIGN KEY (proveedor_id) REFERENCES proveedores (id) ON DELETE RESTRICT ON UPDATE CASCADE'
+  );
+  await ensureConstraint(
+    'liquidaciones_proveedores',
+    'fk_liquidaciones_pagador',
+    'ALTER TABLE liquidaciones_proveedores ADD CONSTRAINT fk_liquidaciones_pagador FOREIGN KEY (pagado_por) REFERENCES usuarios (id) ON DELETE SET NULL ON UPDATE CASCADE'
+  );
+  await ensureConstraint(
+    'regalias_proveedor',
+    'fk_regalias_proveedor',
+    'ALTER TABLE regalias_proveedor ADD CONSTRAINT fk_regalias_proveedor FOREIGN KEY (proveedor_id) REFERENCES proveedores (id) ON DELETE RESTRICT ON UPDATE CASCADE'
+  );
+  await ensureConstraint(
+    'regalias_proveedor',
+    'fk_regalias_libro',
+    'ALTER TABLE regalias_proveedor ADD CONSTRAINT fk_regalias_libro FOREIGN KEY (libro_id) REFERENCES libros (id) ON DELETE RESTRICT ON UPDATE CASCADE'
+  );
+  await ensureConstraint(
+    'regalias_proveedor',
+    'fk_regalias_pedido',
+    'ALTER TABLE regalias_proveedor ADD CONSTRAINT fk_regalias_pedido FOREIGN KEY (pedido_id) REFERENCES pedidos (id) ON DELETE CASCADE ON UPDATE CASCADE'
+  );
+  await ensureConstraint(
+    'regalias_proveedor',
+    'fk_regalias_detalle',
+    'ALTER TABLE regalias_proveedor ADD CONSTRAINT fk_regalias_detalle FOREIGN KEY (detalle_pedido_id) REFERENCES detalle_pedidos (id) ON DELETE CASCADE ON UPDATE CASCADE'
+  );
+  await ensureConstraint(
+    'regalias_proveedor',
+    'fk_regalias_liquidacion',
+    'ALTER TABLE regalias_proveedor ADD CONSTRAINT fk_regalias_liquidacion FOREIGN KEY (liquidacion_id) REFERENCES liquidaciones_proveedores (id) ON DELETE SET NULL ON UPDATE CASCADE'
+  );
+  await ensureConstraint(
+    'pedidos',
+    'fk_pedidos_cupon',
+    'ALTER TABLE pedidos ADD CONSTRAINT fk_pedidos_cupon FOREIGN KEY (cupon_id) REFERENCES cupones (id) ON DELETE SET NULL ON UPDATE CASCADE'
+  );
+
+  // Soporte de metodo MERCADOPAGO en pagos existentes
+  await pool.query(
+    "ALTER TABLE pagos MODIFY COLUMN metodo_pago ENUM('MERCADOPAGO', 'TARJETA', 'PSE', 'TRANSFERENCIA', 'EFECTIVO') NOT NULL"
+  );
+
+  // 2. Seguridad de sesiones en usuarios y columnas de trazabilidad en libros
+  await ensureColumn('usuarios', 'token_version', 'ALTER TABLE usuarios ADD COLUMN token_version INT NOT NULL DEFAULT 1 AFTER intentos_fallidos');
   await ensureColumn('libros', 'publicado_por', 'ALTER TABLE libros ADD COLUMN publicado_por CHAR(36) NULL AFTER editorial_id');
   await ensureColumn('libros', 'proveedor_id', 'ALTER TABLE libros ADD COLUMN proveedor_id INT NULL AFTER editorial_id');
   await ensureColumn('libros', 'ingresado_por', 'ALTER TABLE libros ADD COLUMN ingresado_por CHAR(36) NULL AFTER publicado_por');
@@ -174,21 +266,24 @@ async function ensureDatabaseUpgrades() {
       (22, 'LIQUIDACIONES_GESTIONAR', 'Catalogo', 'Liquidar regalias a proveedores', 'Consultar saldos pendientes y registrar pagos a proveedores')
   `);
 
-  // Remover permisos transaccionales de cliente/publicacion del rol ADMIN si provienen de version anterior
+  // Remover permisos transaccionales de cliente/publicacion y creacion directa de libros del rol ADMIN y BIBLIOTECARIO (regla SEG-09: solo PROVEEDOR registra libros)
   await pool.query(`
     DELETE rp FROM rol_permisos rp
     INNER JOIN permisos p ON rp.permiso_id = p.id
-    WHERE rp.rol_id = 1 AND p.modulo IN ('Cliente', 'Publicaciones')
+    WHERE (rp.rol_id = 1 AND (p.modulo IN ('Cliente', 'Publicaciones') OR p.codigo IN ('CATALOGO_CREAR', 'CATALOGO_EDITAR')))
+       OR (rp.rol_id = 2 AND p.codigo IN ('CATALOGO_CREAR', 'CATALOGO_EDITAR'))
   `);
 
   await pool.query(`
     INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
-    SELECT 1, id FROM permisos WHERE modulo NOT IN ('Cliente', 'Publicaciones')
+    SELECT 1, id FROM permisos
+    WHERE modulo NOT IN ('Cliente', 'Publicaciones')
+      AND codigo NOT IN ('CATALOGO_CREAR', 'CATALOGO_EDITAR')
   `);
 
   await pool.query(`
     INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
-    SELECT 2, id FROM permisos WHERE codigo IN ('PROVEEDORES_GESTIONAR', 'CATALOGO_APROBAR', 'LIQUIDACIONES_GESTIONAR')
+    SELECT 2, id FROM permisos WHERE codigo IN ('CATALOGO_ELIMINAR', 'PROVEEDORES_GESTIONAR', 'CATALOGO_APROBAR', 'LIQUIDACIONES_GESTIONAR')
   `);
 
   await pool.query(`

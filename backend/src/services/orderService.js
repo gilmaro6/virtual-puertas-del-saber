@@ -6,6 +6,7 @@ const AppError = require('../utils/appError');
 const { logAudit } = require('./auditService');
 const couponService = require('./couponService');
 const { recordRoyaltiesForOrder, cancelOrderRoyalties } = require('./royaltyService');
+const paymentGatewayService = require('./paymentGatewayService');
 
 const DAILY_LATE_FEE = 2000;
 
@@ -73,6 +74,189 @@ function validatePaymentDetails(metodoPago, paymentData = {}) {
   return { modalidad: 'Pago contraentrega en domicilio' };
 }
 
+async function prepareCartAndCouponInTx(connection, usuarioId, codigoCupon) {
+  const [cartRows] = await connection.query(
+    `SELECT ci.libro_id, ci.tipo_operacion, ci.cantidad,
+            l.titulo, f.codigo AS formato, f.requiere_stock, l.precio_venta, l.precio_alquiler,
+            l.stock_fisico, l.dias_alquiler, l.estado, l.modalidad_oferta, l.estado_aprobacion, l.proveedor_id
+     FROM carrito_items ci
+     INNER JOIN libros l ON ci.libro_id = l.id
+     INNER JOIN formatos f ON l.formato_id = f.id
+     WHERE ci.usuario_id = ?
+     FOR UPDATE`,
+    [usuarioId]
+  );
+
+  if (cartRows.length === 0) {
+    throw new AppError('Tu carrito esta vacio', 400);
+  }
+
+  let subtotalPedido = 0;
+  const preparedItems = [];
+
+  for (const item of cartRows) {
+    if (item.estado_aprobacion && item.estado_aprobacion !== 'APROBADO') {
+      throw new AppError(`El libro "${item.titulo}" aun no esta aprobado en catalogo`, 400);
+    }
+    if (item.estado === 'DESCONTINUADO') {
+      throw new AppError(`El libro "${item.titulo}" ya no esta disponible`, 400);
+    }
+    if (item.modalidad_oferta === 'COMPARTIDO') {
+      throw new AppError(`El libro "${item.titulo}" es gratuito y se lee directamente sin pasar por caja`, 400);
+    }
+    if (item.tipo_operacion === 'COMPRA' && item.modalidad_oferta === 'ALQUILER') {
+      throw new AppError(`El libro "${item.titulo}" solo se ofrece en alquiler`, 400);
+    }
+    if (item.tipo_operacion === 'ALQUILER' && item.modalidad_oferta === 'VENTA') {
+      throw new AppError(`El libro "${item.titulo}" solo se ofrece para venta`, 400);
+    }
+    if (item.requiere_stock && item.stock_fisico < item.cantidad) {
+      throw new AppError(`Stock insuficiente para "${item.titulo}". Disponible: ${item.stock_fisico}`, 400);
+    }
+
+    const precioUnitario =
+      item.tipo_operacion === 'ALQUILER'
+        ? Number(item.precio_alquiler)
+        : Number(item.precio_venta);
+    const itemSubtotal = precioUnitario * item.cantidad;
+    subtotalPedido += itemSubtotal;
+
+    preparedItems.push({
+      ...item,
+      precio_unitario: precioUnitario,
+      subtotal: itemSubtotal
+    });
+  }
+
+  const impuestos = 0;
+  let descuento = 0;
+  let cuponId = null;
+  let cuponAplicado = null;
+
+  if (codigoCupon && String(codigoCupon).trim()) {
+    const cleanCode = String(codigoCupon).trim().toUpperCase();
+    const [couponRows] = await connection.query('SELECT * FROM cupones WHERE codigo = ? FOR UPDATE', [cleanCode]);
+    if (couponRows.length === 0) {
+      throw new AppError('El codigo de cupon ingresado no existe', 404);
+    }
+    const coupon = couponRows[0];
+    if (coupon.usos_por_usuario !== null && coupon.usos_por_usuario !== undefined) {
+      const [userCouponUsage] = await connection.query(
+        `SELECT COUNT(*) AS total
+         FROM cupon_usos cu
+         INNER JOIN pedidos p ON cu.pedido_id = p.id
+         WHERE cu.cupon_id = ? AND cu.usuario_id = ? AND p.estado != 'CANCELADO'`,
+        [coupon.id, usuarioId]
+      );
+      if (Number(userCouponUsage[0].total) >= Number(coupon.usos_por_usuario)) {
+        throw new AppError('Ya alcanzaste el limite de usos permitidos para este cupon', 400);
+      }
+    }
+
+    const calc = couponService.calculateCouponDiscount(coupon, subtotalPedido);
+    descuento = calc.descuento;
+    cuponId = coupon.id;
+    cuponAplicado = coupon.codigo;
+
+    const [updCoupon] = await connection.query(
+      `UPDATE cupones
+       SET usos_actuales = usos_actuales + 1
+       WHERE id = ? AND (usos_maximos IS NULL OR usos_actuales < usos_maximos)`,
+      [coupon.id]
+    );
+    if (updCoupon.affectedRows === 0) {
+      throw new AppError('Este cupon alcanzo su limite maximo de usos', 400);
+    }
+  }
+
+  const total = Math.max(subtotalPedido - descuento + impuestos, 0);
+  return {
+    preparedItems,
+    subtotalPedido,
+    descuento,
+    impuestos,
+    total,
+    cuponId,
+    cuponAplicado
+  };
+}
+
+async function releaseOrderCouponInTx(connection, orderId, cuponId) {
+  if (!cuponId) return;
+  const [delRes] = await connection.query('DELETE FROM cupon_usos WHERE pedido_id = ?', [orderId]);
+  if (delRes.affectedRows > 0) {
+    await connection.query(
+      'UPDATE cupones SET usos_actuales = GREATEST(usos_actuales - 1, 0) WHERE id = ?',
+      [cuponId]
+    );
+  }
+}
+
+async function fulfillOrderAssetsInTx(connection, { orderId, numeroOrden, usuarioId, subtotalPedido, total, preparedItems, recordRoyalties }) {
+  for (const item of preparedItems) {
+    if (item.requiere_stock) {
+      if (item.stock_fisico < item.cantidad) {
+        throw new AppError(`Stock insuficiente para "${item.titulo}". Disponible: ${item.stock_fisico}`, 400);
+      }
+      const nuevoStock = item.stock_fisico - item.cantidad;
+      const nuevoEstadoLibro = nuevoStock === 0 ? 'AGOTADO' : 'DISPONIBLE';
+      await connection.query(
+        'UPDATE libros SET stock_fisico = ?, estado = ? WHERE id = ?',
+        [nuevoStock, nuevoEstadoLibro, item.libro_id]
+      );
+
+      await connection.query(
+        `INSERT INTO movimientos_inventario (id, libro_id, proveedor_id, usuario_id, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, documento_referencia, motivo)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          uuidv4(),
+          item.libro_id,
+          item.proveedor_id || null,
+          usuarioId,
+          item.tipo_operacion === 'ALQUILER' ? 'SALIDA_ALQUILER' : 'SALIDA_VENTA',
+          item.cantidad,
+          item.stock_fisico,
+          nuevoStock,
+          numeroOrden,
+          `Pedido ${numeroOrden}`
+        ]
+      );
+    }
+
+    if (item.tipo_operacion === 'ALQUILER') {
+      const dias = Math.max(Number(item.dias_alquiler) || 15, 1);
+      const vencimiento = new Date();
+      vencimiento.setDate(vencimiento.getDate() + dias);
+      await connection.query(
+        `INSERT INTO prestamos_alquileres (id, usuario_id, libro_id, pedido_id, fecha_vencimiento, estado)
+         VALUES (?, ?, ?, ?, ?, 'ACTIVO')`,
+        [uuidv4(), usuarioId, item.libro_id, orderId, vencimiento]
+      );
+    }
+  }
+
+  const [existingInvoice] = await connection.query('SELECT id FROM facturas WHERE pedido_id = ? LIMIT 1', [orderId]);
+  if (existingInvoice.length === 0) {
+    const [maxRows] = await connection.query(
+      'SELECT COALESCE(MAX(consecutivo), 0) AS max_num FROM facturas FOR UPDATE'
+    );
+    const nextConsecutivo = maxRows[0].max_num + 1;
+    const numeroFactura = `FV-${String(nextConsecutivo).padStart(4, '0')}`;
+
+    await connection.query(
+      `INSERT INTO facturas (id, consecutivo, numero_factura, pedido_id, subtotal_exento, subtotal_gravado, iva_porcentaje, iva_valor, total)
+       VALUES (?, ?, ?, ?, ?, 0.00, 0.00, 0.00, ?)`,
+      [uuidv4(), nextConsecutivo, numeroFactura, orderId, subtotalPedido, total]
+    );
+  }
+
+  await connection.query('DELETE FROM carrito_items WHERE usuario_id = ?', [usuarioId]);
+
+  if (recordRoyalties) {
+    await recordRoyaltiesForOrder(connection, orderId);
+  }
+}
+
 async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio = null, ciudad = null, notas = null, datos_pago = {}, codigo_cupon = null }, ipOrigen) {
   const validMethods = ['TARJETA', 'PSE', 'TRANSFERENCIA', 'EFECTIVO'];
   if (!validMethods.includes(metodo_pago)) {
@@ -89,77 +273,10 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
   try {
     await connection.beginTransaction();
 
-    const [cartRows] = await connection.query(
-      `SELECT ci.libro_id, ci.tipo_operacion, ci.cantidad,
-              l.titulo, f.codigo AS formato, f.requiere_stock, l.precio_venta, l.precio_alquiler, l.stock_fisico, l.dias_alquiler, l.estado, l.modalidad_oferta, l.estado_aprobacion, l.proveedor_id
-       FROM carrito_items ci
-       INNER JOIN libros l ON ci.libro_id = l.id
-       INNER JOIN formatos f ON l.formato_id = f.id
-       WHERE ci.usuario_id = ?
-       FOR UPDATE`,
-      [usuarioId]
-    );
+    const prepared = await prepareCartAndCouponInTx(connection, usuarioId, codigo_cupon);
+    const { preparedItems, subtotalPedido, descuento, impuestos, cuponId, cuponAplicado } = prepared;
+    total = prepared.total;
 
-    if (cartRows.length === 0) {
-      throw new AppError('Tu carrito esta vacio', 400);
-    }
-
-    let subtotalPedido = 0;
-    const preparedItems = [];
-
-    for (const item of cartRows) {
-      if (item.estado_aprobacion && item.estado_aprobacion !== 'APROBADO') {
-        throw new AppError(`El libro "${item.titulo}" aun no esta aprobado en catalogo`, 400);
-      }
-      if (item.estado === 'DESCONTINUADO') {
-        throw new AppError(`El libro "${item.titulo}" ya no esta disponible`, 400);
-      }
-      if (item.modalidad_oferta === 'COMPARTIDO') {
-        throw new AppError(`El libro "${item.titulo}" es gratuito y se lee directamente sin pasar por caja`, 400);
-      }
-      if (item.tipo_operacion === 'COMPRA' && item.modalidad_oferta === 'ALQUILER') {
-        throw new AppError(`El libro "${item.titulo}" solo se ofrece en alquiler`, 400);
-      }
-      if (item.tipo_operacion === 'ALQUILER' && item.modalidad_oferta === 'VENTA') {
-        throw new AppError(`El libro "${item.titulo}" solo se ofrece para venta`, 400);
-      }
-
-      if (item.requiere_stock && item.stock_fisico < item.cantidad) {
-        throw new AppError(`Stock insuficiente para "${item.titulo}". Disponible: ${item.stock_fisico}`, 400);
-      }
-
-      const precioUnitario =
-        item.tipo_operacion === 'ALQUILER'
-          ? Number(item.precio_alquiler)
-          : Number(item.precio_venta);
-      const itemSubtotal = precioUnitario * item.cantidad;
-      subtotalPedido += itemSubtotal;
-
-      preparedItems.push({
-        ...item,
-        precio_unitario: precioUnitario,
-        subtotal: itemSubtotal
-      });
-    }
-
-    const impuestos = 0;
-    let descuento = 0;
-    let cuponAplicado = null;
-
-    if (codigo_cupon && String(codigo_cupon).trim()) {
-      const cleanCode = String(codigo_cupon).trim().toUpperCase();
-      const [couponRows] = await connection.query('SELECT * FROM cupones WHERE codigo = ? FOR UPDATE', [cleanCode]);
-      if (couponRows.length === 0) {
-        throw new AppError('El codigo de cupon ingresado no existe', 404);
-      }
-      const coupon = couponRows[0];
-      const calc = couponService.calculateCouponDiscount(coupon, subtotalPedido);
-      descuento = calc.descuento;
-      cuponAplicado = coupon.codigo;
-      await connection.query('UPDATE cupones SET usos_actuales = usos_actuales + 1 WHERE id = ?', [coupon.id]);
-    }
-
-    total = Math.max(subtotalPedido - descuento + impuestos, 0);
     orderId = uuidv4();
     numeroOrden = generateOrderNumber();
 
@@ -167,10 +284,18 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
     const estadoPago = metodo_pago === 'EFECTIVO' ? 'PENDIENTE' : 'APROBADO';
 
     await connection.query(
-      `INSERT INTO pedidos (id, numero_orden, usuario_id, cupon_codigo, subtotal, descuento, impuestos, total, estado, direccion_envio, ciudad, notas)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [orderId, numeroOrden, usuarioId, cuponAplicado, subtotalPedido, descuento, impuestos, total, estadoInicial, direccion_envio, ciudad, notas]
+      `INSERT INTO pedidos (id, numero_orden, usuario_id, cupon_id, cupon_codigo, subtotal, descuento, impuestos, total, estado, direccion_envio, ciudad, notas)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [orderId, numeroOrden, usuarioId, cuponId, cuponAplicado, subtotalPedido, descuento, impuestos, total, estadoInicial, direccion_envio, ciudad, notas]
     );
+
+    if (cuponId) {
+      await connection.query(
+        `INSERT INTO cupon_usos (id, cupon_id, usuario_id, pedido_id, descuento_aplicado)
+         VALUES (?, ?, ?, ?, ?)`,
+        [uuidv4(), cuponId, usuarioId, orderId, descuento]
+      );
+    }
 
     for (const item of preparedItems) {
       await connection.query(
@@ -178,43 +303,6 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
         [uuidv4(), orderId, item.libro_id, item.tipo_operacion, item.cantidad, item.precio_unitario, item.subtotal]
       );
-
-      if (item.requiere_stock) {
-        const nuevoStock = item.stock_fisico - item.cantidad;
-        const nuevoEstadoLibro = nuevoStock === 0 ? 'AGOTADO' : 'DISPONIBLE';
-        await connection.query(
-          'UPDATE libros SET stock_fisico = ?, estado = ? WHERE id = ?',
-          [nuevoStock, nuevoEstadoLibro, item.libro_id]
-        );
-
-        await connection.query(
-          `INSERT INTO movimientos_inventario (id, libro_id, proveedor_id, usuario_id, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, documento_referencia, motivo)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            uuidv4(),
-            item.libro_id,
-            item.proveedor_id || null,
-            usuarioId,
-            item.tipo_operacion === 'ALQUILER' ? 'SALIDA_ALQUILER' : 'SALIDA_VENTA',
-            item.cantidad,
-            item.stock_fisico,
-            nuevoStock,
-            numeroOrden,
-            `Pedido ${numeroOrden}`
-          ]
-        );
-      }
-
-      if (item.tipo_operacion === 'ALQUILER') {
-        const dias = Math.max(Number(item.dias_alquiler) || 15, 1);
-        const vencimiento = new Date();
-        vencimiento.setDate(vencimiento.getDate() + dias);
-        await connection.query(
-          `INSERT INTO prestamos_alquileres (id, usuario_id, libro_id, pedido_id, fecha_vencimiento, estado)
-           VALUES (?, ?, ?, ?, ?, 'ACTIVO')`,
-          [uuidv4(), usuarioId, item.libro_id, orderId, vencimiento]
-        );
-      }
     }
 
     await connection.query(
@@ -237,23 +325,15 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
       [uuidv4(), orderId, estadoInicial, usuarioId]
     );
 
-    const [maxRows] = await connection.query(
-      'SELECT COALESCE(MAX(consecutivo), 0) AS max_num FROM facturas FOR UPDATE'
-    );
-    const nextConsecutivo = maxRows[0].max_num + 1;
-    const numeroFactura = `FV-${String(nextConsecutivo).padStart(4, '0')}`;
-
-    await connection.query(
-      `INSERT INTO facturas (id, consecutivo, numero_factura, pedido_id, subtotal_exento, subtotal_gravado, iva_porcentaje, iva_valor, total)
-       VALUES (?, ?, ?, ?, ?, 0.00, 0.00, 0.00, ?)`,
-      [uuidv4(), nextConsecutivo, numeroFactura, orderId, subtotalPedido, total]
-    );
-
-    await connection.query('DELETE FROM carrito_items WHERE usuario_id = ?', [usuarioId]);
-
-    if (estadoInicial !== 'PENDIENTE') {
-      await recordRoyaltiesForOrder(connection, orderId);
-    }
+    await fulfillOrderAssetsInTx(connection, {
+      orderId,
+      numeroOrden,
+      usuarioId,
+      subtotalPedido,
+      total,
+      preparedItems,
+      recordRoyalties: estadoInicial !== 'PENDIENTE'
+    });
 
     await connection.commit();
   } catch (error) {
@@ -273,6 +353,374 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
   });
 
   return getOrderById(orderId, { id: usuarioId, permisos: [] });
+}
+
+function resolveAllowedReturnUrl(requestedUrl) {
+  const fallback = `${String(process.env.FRONTEND_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '')}/index.html`;
+  if (!requestedUrl || typeof requestedUrl !== 'string') return fallback;
+  try {
+    const parsed = new URL(requestedUrl);
+    const allowedHosts = ['localhost', '127.0.0.1'];
+    const isAllowed =
+      allowedHosts.includes(parsed.hostname) ||
+      parsed.hostname.endsWith('.vercel.app') ||
+      parsed.hostname.endsWith('.app.github.dev') ||
+      parsed.hostname.endsWith('.onrender.com');
+    if (!isAllowed) return fallback;
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return fallback;
+  }
+}
+
+async function createMercadoPagoCheckout(
+  usuarioId,
+  { direccion_envio = null, ciudad = null, notas = null, codigo_cupon = null, return_page_url = null },
+  ipOrigen,
+  fetchImpl = global.fetch
+) {
+  const connection = await pool.getConnection();
+  let orderId;
+  let numeroOrden;
+  let prepared;
+  let payerEmail = null;
+
+  try {
+    await connection.beginTransaction();
+
+    prepared = await prepareCartAndCouponInTx(connection, usuarioId, codigo_cupon);
+    if (prepared.total <= 0) {
+      throw new AppError('Un pedido con total $0 no requiere pago en pasarela externa', 400);
+    }
+
+    const needsPhysical = prepared.preparedItems.some((item) => item.requiere_stock);
+    if (needsPhysical && (!direccion_envio || !String(direccion_envio).trim() || !ciudad || !String(ciudad).trim())) {
+      throw new AppError('Ingresa la direccion y ciudad de envio para los libros fisicos', 400);
+    }
+
+    const [userRows] = await connection.query('SELECT email FROM usuarios WHERE id = ?', [usuarioId]);
+    payerEmail = userRows[0]?.email || null;
+
+    orderId = uuidv4();
+    numeroOrden = generateOrderNumber();
+
+    await connection.query(
+      `INSERT INTO pedidos (id, numero_orden, usuario_id, cupon_id, cupon_codigo, subtotal, descuento, impuestos, total, estado, direccion_envio, ciudad, notas)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDIENTE', ?, ?, ?)`,
+      [
+        orderId,
+        numeroOrden,
+        usuarioId,
+        prepared.cuponId,
+        prepared.cuponAplicado,
+        prepared.subtotalPedido,
+        prepared.descuento,
+        prepared.impuestos,
+        prepared.total,
+        direccion_envio,
+        ciudad,
+        notas
+      ]
+    );
+
+    if (prepared.cuponId) {
+      await connection.query(
+        `INSERT INTO cupon_usos (id, cupon_id, usuario_id, pedido_id, descuento_aplicado)
+         VALUES (?, ?, ?, ?, ?)`,
+        [uuidv4(), prepared.cuponId, usuarioId, orderId, prepared.descuento]
+      );
+    }
+
+    for (const item of prepared.preparedItems) {
+      await connection.query(
+        `INSERT INTO detalle_pedidos (id, pedido_id, libro_id, tipo_operacion, cantidad, precio_unitario, subtotal)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [uuidv4(), orderId, item.libro_id, item.tipo_operacion, item.cantidad, item.precio_unitario, item.subtotal]
+      );
+    }
+
+    await connection.query(
+      `INSERT INTO pagos (id, pedido_id, metodo_pago, referencia_transaccion, monto, estado, detalle_pago)
+       VALUES (?, ?, 'MERCADOPAGO', ?, ?, 'PENDIENTE', ?)`,
+      [
+        uuidv4(),
+        orderId,
+        `MP-INIT-${orderId.slice(0, 12)}`,
+        prepared.total,
+        JSON.stringify({ provider: 'MERCADOPAGO_SANDBOX', status: 'initiated' })
+      ]
+    );
+
+    await connection.query(
+      `INSERT INTO historial_estados_pedido (id, pedido_id, estado_anterior, estado_nuevo, cambiado_por, comentario)
+       VALUES (?, ?, NULL, 'PENDIENTE', ?, 'Inicio de pago en Mercado Pago Sandbox')`,
+      [uuidv4(), orderId, usuarioId]
+    );
+
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  let preference;
+  try {
+    preference = await paymentGatewayService.createMercadoPagoPreference(
+      {
+        order: {
+          id: orderId,
+          numero_orden: numeroOrden,
+          total: prepared.total,
+          descuento: prepared.descuento,
+          cupon_codigo: prepared.cuponAplicado
+        },
+        items: prepared.preparedItems,
+        payerEmail,
+        returnPageUrl: resolveAllowedReturnUrl(return_page_url)
+      },
+      fetchImpl
+    );
+  } catch (gatewayError) {
+    const cancelConn = await pool.getConnection();
+    try {
+      await cancelConn.beginTransaction();
+      await cancelConn.query("UPDATE pedidos SET estado = 'CANCELADO' WHERE id = ? AND estado = 'PENDIENTE'", [orderId]);
+      await cancelConn.query("UPDATE pagos SET estado = 'RECHAZADO' WHERE pedido_id = ?", [orderId]);
+      await releaseOrderCouponInTx(cancelConn, orderId, prepared.cuponId);
+      await cancelConn.commit();
+    } catch {
+      await cancelConn.rollback();
+    } finally {
+      cancelConn.release();
+    }
+    throw gatewayError;
+  }
+
+  await pool.query(
+    `UPDATE pagos SET detalle_pago = ? WHERE pedido_id = ?`,
+    [
+      JSON.stringify({
+        provider: 'MERCADOPAGO_SANDBOX',
+        preference_id: preference.preference_id,
+        sandbox_init_point: preference.sandbox_init_point,
+        status: 'pending_checkout'
+      }),
+      orderId
+    ]
+  );
+
+  await logAudit({
+    usuarioId,
+    accion: 'CREAR_CHECKOUT_MERCADOPAGO',
+    entidad: 'pedidos',
+    entidadId: orderId,
+    detalle: { numero_orden: numeroOrden, total: prepared.total, preference_id: preference.preference_id },
+    ipOrigen
+  });
+
+  return {
+    order_id: orderId,
+    numero_orden: numeroOrden,
+    total: prepared.total,
+    ...preference
+  };
+}
+
+async function verifyMercadoPagoOrder(
+  { orderId = null, paymentId = null, outcome = null },
+  actorUserOrNull = null,
+  ipOrigen = null,
+  fetchImpl = global.fetch
+) {
+  let mpPayment = null;
+  if (paymentId && String(paymentId).trim() && String(paymentId).trim() !== 'null') {
+    mpPayment = await paymentGatewayService.fetchMercadoPagoPayment(paymentId, fetchImpl);
+  } else if (outcome !== 'failure' && outcome !== 'cancelled') {
+    throw new AppError('Se requiere el identificador de pago de Mercado Pago para verificar la transaccion', 400);
+  }
+
+  const connection = await pool.getConnection();
+  let resolvedOrderId;
+  let finalStatus;
+  let gatewayStatus;
+  let statusDetail = null;
+
+  try {
+    await connection.beginTransaction();
+
+    const lookupSql = orderId
+      ? 'SELECT * FROM pedidos WHERE id = ? FOR UPDATE'
+      : 'SELECT * FROM pedidos WHERE numero_orden = ? FOR UPDATE';
+    const lookupParam = orderId || (mpPayment && mpPayment.external_reference);
+    if (!lookupParam) {
+      throw new AppError('No se pudo identificar el pedido asociado al pago', 400);
+    }
+
+    const [orderRows] = await connection.query(lookupSql, [lookupParam]);
+    if (orderRows.length === 0) {
+      throw new AppError('Pedido no encontrado para verificar pago', 404);
+    }
+    const order = orderRows[0];
+    resolvedOrderId = order.id;
+
+    if (actorUserOrNull) {
+      const actorPerms = actorUserOrNull.permisos || [];
+      if (order.usuario_id !== actorUserOrNull.id && !actorPerms.includes('PEDIDOS_VER_TODOS')) {
+        throw new AppError('No tienes permiso para verificar este pedido', 403);
+      }
+    }
+
+    if (order.estado === 'PAGADO') {
+      await connection.commit();
+      const fullOrder = await getOrderById(order.id, { id: order.usuario_id, permisos: [] });
+      return { verified: true, gateway_status: 'approved', status_detail: 'accredited', order: fullOrder };
+    }
+
+    if (!mpPayment) {
+      gatewayStatus = 'rejected';
+      statusDetail = 'cancelled_by_user';
+      finalStatus = 'CANCELADO';
+
+      await connection.query("UPDATE pedidos SET estado = 'CANCELADO' WHERE id = ?", [order.id]);
+      await connection.query(
+        `UPDATE pagos SET estado = 'RECHAZADO', detalle_pago = ? WHERE pedido_id = ?`,
+        [JSON.stringify({ provider: 'MERCADOPAGO_SANDBOX', status: 'cancelled', status_detail: statusDetail }), order.id]
+      );
+      await connection.query(
+        `INSERT INTO historial_estados_pedido (id, pedido_id, estado_anterior, estado_nuevo, cambiado_por, comentario)
+         VALUES (?, ?, ?, 'CANCELADO', ?, 'Pago cancelado antes de completar en Mercado Pago')`,
+        [uuidv4(), order.id, order.estado, actorUserOrNull ? actorUserOrNull.id : order.usuario_id]
+      );
+      await releaseOrderCouponInTx(connection, order.id, order.cupon_id);
+      await connection.commit();
+    } else {
+      if (mpPayment.external_reference && mpPayment.external_reference !== order.numero_orden) {
+        throw new AppError('La referencia externa de Mercado Pago no coincide con la orden', 400);
+      }
+      if (mpPayment.currency_id && mpPayment.currency_id !== 'COP') {
+        throw new AppError('La moneda de la transaccion en Mercado Pago no coincide (COP)', 400);
+      }
+      if (Math.abs(Number(mpPayment.transaction_amount) - Number(order.total)) > 1) {
+        throw new AppError('El monto verificado en Mercado Pago no coincide con el total del pedido', 400);
+      }
+
+      gatewayStatus = mpPayment.status;
+      statusDetail = mpPayment.status_detail;
+
+      const paymentMetadata = {
+        provider: 'MERCADOPAGO_SANDBOX',
+        payment_id: mpPayment.id,
+        status: mpPayment.status,
+        status_detail: mpPayment.status_detail,
+        payment_method_id: mpPayment.payment_method_id,
+        payment_type_id: mpPayment.payment_type_id,
+        transaction_amount: mpPayment.transaction_amount,
+        live_mode: mpPayment.live_mode,
+        date_approved: mpPayment.date_approved
+      };
+
+      if (mpPayment.status === 'approved') {
+        finalStatus = 'PAGADO';
+        const [itemRows] = await connection.query(
+          `SELECT dp.libro_id, dp.tipo_operacion, dp.cantidad, dp.precio_unitario, dp.subtotal,
+                  l.titulo, f.codigo AS formato, f.requiere_stock, l.stock_fisico, l.dias_alquiler, l.proveedor_id
+           FROM detalle_pedidos dp
+           INNER JOIN libros l ON dp.libro_id = l.id
+           INNER JOIN formatos f ON l.formato_id = f.id
+           WHERE dp.pedido_id = ?
+           FOR UPDATE`,
+          [order.id]
+        );
+
+        await connection.query("UPDATE pedidos SET estado = 'PAGADO' WHERE id = ?", [order.id]);
+        await connection.query(
+          `UPDATE pagos SET referencia_transaccion = ?, estado = 'APROBADO', detalle_pago = ? WHERE pedido_id = ?`,
+          [`MP-${mpPayment.id}`, JSON.stringify(paymentMetadata), order.id]
+        );
+        await connection.query(
+          `INSERT INTO historial_estados_pedido (id, pedido_id, estado_anterior, estado_nuevo, cambiado_por, comentario)
+           VALUES (?, ?, ?, 'PAGADO', ?, ?)`,
+          [
+            uuidv4(),
+            order.id,
+            order.estado,
+            actorUserOrNull ? actorUserOrNull.id : order.usuario_id,
+            `Pago aprobado en Mercado Pago (ID ${mpPayment.id})`
+          ]
+        );
+
+        await fulfillOrderAssetsInTx(connection, {
+          orderId: order.id,
+          numeroOrden: order.numero_orden,
+          usuarioId: order.usuario_id,
+          subtotalPedido: Number(order.subtotal),
+          total: Number(order.total),
+          preparedItems: itemRows,
+          recordRoyalties: true
+        });
+      } else if (['rejected', 'cancelled', 'refunded', 'charged_back'].includes(mpPayment.status)) {
+        finalStatus = 'CANCELADO';
+        await connection.query("UPDATE pedidos SET estado = 'CANCELADO' WHERE id = ?", [order.id]);
+        await connection.query(
+          `UPDATE pagos SET referencia_transaccion = ?, estado = 'RECHAZADO', detalle_pago = ? WHERE pedido_id = ?`,
+          [`MP-${mpPayment.id}`, JSON.stringify(paymentMetadata), order.id]
+        );
+        await connection.query(
+          `INSERT INTO historial_estados_pedido (id, pedido_id, estado_anterior, estado_nuevo, cambiado_por, comentario)
+           VALUES (?, ?, ?, 'CANCELADO', ?, ?)`,
+          [
+            uuidv4(),
+            order.id,
+            order.estado,
+            actorUserOrNull ? actorUserOrNull.id : order.usuario_id,
+            `Pago rechazado por Mercado Pago (${mpPayment.status_detail || mpPayment.status})`
+          ]
+        );
+        await releaseOrderCouponInTx(connection, order.id, order.cupon_id);
+      } else {
+        finalStatus = order.estado;
+        await connection.query(
+          `UPDATE pagos SET referencia_transaccion = ?, estado = 'PENDIENTE', detalle_pago = ? WHERE pedido_id = ?`,
+          [`MP-${mpPayment.id}`, JSON.stringify(paymentMetadata), order.id]
+        );
+      }
+
+      await connection.commit();
+    }
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  await logAudit({
+    usuarioId: actorUserOrNull ? actorUserOrNull.id : null,
+    accion: 'VERIFICAR_PAGO_MERCADOPAGO',
+    entidad: 'pedidos',
+    entidadId: resolvedOrderId,
+    detalle: { gateway_status: gatewayStatus, status_detail: statusDetail, final_status: finalStatus, payment_id: mpPayment?.id || null },
+    ipOrigen
+  });
+
+  const orderData = await getOrderById(resolvedOrderId, { id: resolvedOrderId, permisos: ['PEDIDOS_VER_TODOS'] });
+  return {
+    verified: true,
+    gateway_status: gatewayStatus,
+    status_detail: statusDetail,
+    order: orderData
+  };
+}
+
+async function processMercadoPagoWebhook(query = {}, body = {}, ipOrigen = null, fetchImpl = global.fetch) {
+  const topic = body?.type || body?.topic || query?.type || query?.topic;
+  const paymentId = body?.data?.id || query?.['data.id'] || query?.id;
+  if (!paymentId || (topic && topic !== 'payment')) {
+    return { received: true, ignored: true };
+  }
+  return verifyMercadoPagoOrder({ paymentId: String(paymentId) }, null, ipOrigen, fetchImpl);
 }
 
 async function getMyOrders(usuarioId) {
@@ -381,7 +829,7 @@ async function updateOrderStatus(orderId, { estado, comentario = null }, adminId
     throw new AppError('Estado de pedido invalido', 400);
   }
 
-  const [rows] = await pool.query('SELECT id, numero_orden, estado FROM pedidos WHERE id = ?', [orderId]);
+  const [rows] = await pool.query('SELECT id, numero_orden, estado, cupon_id FROM pedidos WHERE id = ?', [orderId]);
   if (rows.length === 0) {
     throw new AppError('Pedido no encontrado', 404);
   }
@@ -469,6 +917,8 @@ async function updateOrderStatus(orderId, { estado, comentario = null }, adminId
       );
 
       await cancelOrderRoyalties(connection, orderId);
+
+      await releaseOrderCouponInTx(connection, orderId, orderRow.cupon_id);
     } else if (['PAGADO', 'EN_PREPARACION', 'ENVIADO', 'ENTREGADO'].includes(estado)) {
       await recordRoyaltiesForOrder(connection, orderId);
     }
@@ -1108,9 +1558,10 @@ async function saveReadingProgress(bookId, usuarioId, { capitulo_actual = 0, por
   };
 }
 
-async function logReaderSecurityEvent(bookId, usuarioId, evento, ipOrigen) {
+async function logReaderSecurityEvent(bookId, user, evento, ipOrigen) {
+  await authorizeBookReaderAccess(bookId, user);
   await logAudit({
-    usuarioId,
+    usuarioId: user.id,
     accion: 'ALERTA_SEGURIDAD_LECTOR',
     entidad: 'libros',
     entidadId: bookId,
@@ -1122,6 +1573,9 @@ async function logReaderSecurityEvent(bookId, usuarioId, evento, ipOrigen) {
 module.exports = {
   validatePaymentDetails,
   createOrder,
+  createMercadoPagoCheckout,
+  verifyMercadoPagoOrder,
+  processMercadoPagoWebhook,
   getMyOrders,
   getMyRentals,
   getMyLibrary,

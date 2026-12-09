@@ -76,29 +76,95 @@ function validateBookPayload(req, res, next) {
 }
 
 function validateOrderPayload(req, res, next) {
-  const { metodo_pago = 'TARJETA' } = req.body || {};
-  const allowed = ['TARJETA', 'PSE', 'TRANSFERENCIA', 'EFECTIVO'];
+  const body = req.body || {};
+  const { metodo_pago = 'TARJETA' } = body;
+  const allowed = ['MERCADOPAGO', 'TARJETA', 'PSE', 'TRANSFERENCIA', 'EFECTIVO'];
   if (!allowed.includes(metodo_pago)) {
     return next(new AppError('Metodo de pago no soportado', 400));
+  }
+  const forbiddenCalculatedFields = [
+    'subtotal',
+    'descuento',
+    'impuestos',
+    'total',
+    'precio_unitario',
+    'porcentaje_proveedor',
+    'monto_proveedor',
+    'comision_libreria'
+  ];
+  const tamperedField = forbiddenCalculatedFields.find((field) => body[field] !== undefined);
+  if (tamperedField) {
+    return next(
+      new AppError(
+        `No se permite enviar el campo calculado "${tamperedField}" desde el cliente`,
+        400
+      )
+    );
   }
   return next();
 }
 
 function validateCouponPayload(req, res, next) {
-  const { codigo, tipo = 'PORCENTAJE', valor } = req.body || {};
-  if (!codigo || !/^[A-Za-z0-9_-]{3,40}$/.test(String(codigo).trim())) {
-    return next(new AppError('El codigo del cupon debe tener entre 3 y 40 caracteres alfanumericos', 400));
+  const isUpdate = req.method === 'PUT' || req.method === 'PATCH';
+  const {
+    codigo,
+    tipo,
+    valor,
+    monto_minimo,
+    usos_maximos,
+    usos_por_usuario,
+    fecha_expiracion
+  } = req.body || {};
+
+  if (!isUpdate || codigo !== undefined) {
+    if (!codigo || !/^[A-Za-z0-9_-]{3,40}$/.test(String(codigo).trim())) {
+      return next(new AppError('El codigo del cupon debe tener entre 3 y 40 caracteres alfanumericos', 400));
+    }
   }
-  if (!['PORCENTAJE', 'MONTO_FIJO'].includes(tipo)) {
+
+  const effectiveType = tipo !== undefined ? tipo : (isUpdate ? undefined : 'PORCENTAJE');
+  if (effectiveType !== undefined && !['PORCENTAJE', 'MONTO_FIJO'].includes(effectiveType)) {
     return next(new AppError('El tipo de cupon debe ser PORCENTAJE o MONTO_FIJO', 400));
   }
-  const numVal = Number(valor);
-  if (Number.isNaN(numVal) || numVal <= 0) {
-    return next(new AppError('El valor del cupon debe ser mayor a 0', 400));
+
+  if (!isUpdate || valor !== undefined) {
+    const numVal = Number(valor);
+    if (Number.isNaN(numVal) || numVal <= 0) {
+      return next(new AppError('El valor del cupon debe ser mayor a 0', 400));
+    }
+    if ((effectiveType || 'PORCENTAJE') === 'PORCENTAJE' && numVal > 100) {
+      return next(new AppError('Un cupon porcentual no puede superar el 100%', 400));
+    }
   }
-  if (tipo === 'PORCENTAJE' && numVal > 100) {
-    return next(new AppError('Un cupon porcentual no puede superar el 100%', 400));
+
+  if (monto_minimo !== undefined && monto_minimo !== null && monto_minimo !== '') {
+    const minNum = Number(monto_minimo);
+    if (Number.isNaN(minNum) || minNum < 0) {
+      return next(new AppError('El monto minimo del cupon no puede ser negativo', 400));
+    }
   }
+
+  if (usos_maximos !== undefined && usos_maximos !== null && usos_maximos !== '') {
+    const maxNum = Number(usos_maximos);
+    if (!Number.isInteger(maxNum) || maxNum < 1) {
+      return next(new AppError('Los usos maximos deben ser un numero entero mayor o igual a 1', 400));
+    }
+  }
+
+  if (usos_por_usuario !== undefined && usos_por_usuario !== null && usos_por_usuario !== '') {
+    const perUserNum = Number(usos_por_usuario);
+    if (!Number.isInteger(perUserNum) || perUserNum < 1) {
+      return next(new AppError('Los usos por usuario deben ser un numero entero mayor o igual a 1', 400));
+    }
+  }
+
+  if (fecha_expiracion !== undefined && fecha_expiracion !== null && fecha_expiracion !== '') {
+    const parsedDate = new Date(fecha_expiracion);
+    if (Number.isNaN(parsedDate.getTime())) {
+      return next(new AppError('La fecha de expiracion del cupon no es valida', 400));
+    }
+  }
+
   return next();
 }
 

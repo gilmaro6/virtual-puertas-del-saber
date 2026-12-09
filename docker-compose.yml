@@ -43,6 +43,10 @@ services:
       JWT_SECRET: ${JWT_SECRET:-tu_clave_secreta_super_segura_aqui}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-24h}
       CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      MP_ACCESS_TOKEN: ${MP_ACCESS_TOKEN:-}
+      MP_PUBLIC_KEY: ${MP_PUBLIC_KEY:-}
+      MP_SANDBOX: ${MP_SANDBOX:-true}
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:3000}
     depends_on:
       mysql:
         condition: service_healthy

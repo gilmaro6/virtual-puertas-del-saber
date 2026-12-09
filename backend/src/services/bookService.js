@@ -14,6 +14,22 @@ function sanitizePrivateDocRef(value) {
   return trimmed;
 }
 
+function validateBookPricingForModality(modalidad, precioVenta, precioAlquiler) {
+  const venta = modalidad === 'COMPARTIDO' ? 0 : Number(precioVenta) || 0;
+  const alquiler = modalidad === 'COMPARTIDO' ? 0 : Number(precioAlquiler) || 0;
+
+  if (Number.isNaN(venta) || venta < 0 || Number.isNaN(alquiler) || alquiler < 0) {
+    throw new AppError('Los precios de venta y alquiler no pueden ser negativos', 400);
+  }
+  if ((modalidad === 'VENTA' || modalidad === 'VENTA_ALQUILER') && venta <= 0) {
+    throw new AppError('Ingresa un precio de venta mayor a 0', 400);
+  }
+  if ((modalidad === 'ALQUILER' || modalidad === 'VENTA_ALQUILER') && alquiler <= 0) {
+    throw new AppError('Ingresa un precio de alquiler mayor a 0', 400);
+  }
+  return { finalVenta: venta, finalAlquiler: alquiler };
+}
+
 function buildSlug(text) {
   return text
     .trim()
@@ -102,10 +118,22 @@ async function listBooks({ q, categoria, formato, estado, sort = 'recent', page 
   };
 }
 
-async function getBookById(id) {
+async function getBookById(id, user = null) {
   const [rows] = await pool.query('SELECT * FROM vw_catalogo_libros WHERE id = ?', [id]);
   if (rows.length === 0) {
     throw new AppError('Libro no encontrado', 404);
+  }
+
+  const book = rows[0];
+  if (book.estado_aprobacion !== 'APROBADO' || book.estado === 'DESCONTINUADO') {
+    const userPerms = (user && user.permisos) || [];
+    const isOwner = Boolean(user && book.publicado_por && book.publicado_por === user.id);
+    const canInspectHidden = userPerms.some((p) =>
+      ['CATALOGO_APROBAR', 'CATALOGO_EDITAR', 'CATALOGO_ELIMINAR', 'INVENTARIO_VER'].includes(p)
+    );
+    if (!isOwner && !canInspectHidden) {
+      throw new AppError('Libro no encontrado', 404);
+    }
   }
 
   const [reviews] = await pool.query(
@@ -119,7 +147,7 @@ async function getBookById(id) {
   );
 
   return {
-    ...rows[0],
+    ...book,
     resenas: reviews
   };
 }
@@ -219,15 +247,7 @@ async function createBook(data, usuarioId, ipOrigen) {
   const resolvedFechaAprobacion = safeApproval === 'APROBADO' ? new Date() : null;
   const cleanDocIngreso = documento_ingreso ? String(documento_ingreso).trim() : null;
 
-  const finalVenta = safeModalidad === 'COMPARTIDO' || safeModalidad === 'ALQUILER' ? (safeModalidad === 'COMPARTIDO' ? 0 : Number(precio_venta) || 0) : Number(precio_venta);
-  const finalAlquiler = safeModalidad === 'COMPARTIDO' ? 0 : Number(precio_alquiler) || 0;
-
-  if (safeModalidad === 'ALQUILER' && finalAlquiler <= 0) {
-    throw new AppError('Ingresa un precio de alquiler mayor a 0 para ofrecer el libro en alquiler', 400);
-  }
-  if ((safeModalidad === 'VENTA' || safeModalidad === 'VENTA_ALQUILER') && (Number.isNaN(finalVenta) || finalVenta < 0)) {
-    throw new AppError('El precio de venta es obligatorio', 400);
-  }
+  const { finalVenta, finalAlquiler } = validateBookPricingForModality(safeModalidad, precio_venta, precio_alquiler);
   const safeArchivoUrl = sanitizePrivateDocRef(archivo_digital_url);
   if (safeModalidad === 'COMPARTIDO' && !safeArchivoUrl && (!contenido_digital || !String(contenido_digital).trim())) {
     throw new AppError('Para compartir un libro gratis debes cargar un archivo PDF/Word o ingresar el contenido digital protegido', 400);
@@ -336,7 +356,7 @@ async function createBook(data, usuarioId, ipOrigen) {
     ipOrigen
   });
 
-  return getBookById(id);
+  return getBookById(id, { id: usuarioId, permisos: ['CATALOGO_APROBAR'] });
 }
 
 async function updateBook(id, data, usuarioId, ipOrigen) {
@@ -381,12 +401,11 @@ async function updateBook(id, data, usuarioId, ipOrigen) {
     ? data.modalidad_oferta
     : current.modalidad_oferta;
 
-  const nextPrecioVenta = nextModalidad === 'COMPARTIDO'
-    ? 0
-    : data.precio_venta !== undefined ? Number(data.precio_venta) : current.precio_venta;
-  const nextPrecioAlquiler = nextModalidad === 'COMPARTIDO'
-    ? 0
-    : data.precio_alquiler !== undefined ? Number(data.precio_alquiler) : current.precio_alquiler;
+  const { finalVenta: nextPrecioVenta, finalAlquiler: nextPrecioAlquiler } = validateBookPricingForModality(
+    nextModalidad,
+    data.precio_venta !== undefined ? data.precio_venta : current.precio_venta,
+    data.precio_alquiler !== undefined ? data.precio_alquiler : current.precio_alquiler
+  );
 
   const nextStock = data.stock_fisico !== undefined ? Math.max(Number(data.stock_fisico), 0) : current.stock_fisico;
   let nextEstado = data.estado || current.estado;
@@ -474,7 +493,7 @@ async function updateBook(id, data, usuarioId, ipOrigen) {
     ipOrigen
   });
 
-  return getBookById(id);
+  return getBookById(id, { id: usuarioId, permisos: ['CATALOGO_APROBAR'] });
 }
 
 async function deleteBook(id, usuarioId, ipOrigen) {
@@ -501,9 +520,9 @@ async function addOrUpdateReview(libroId, usuarioId, { calificacion, comentario 
     throw new AppError('La calificacion debe estar entre 1 y 5', 400);
   }
 
-  const [books] = await pool.query('SELECT id FROM libros WHERE id = ?', [libroId]);
-  if (books.length === 0) {
-    throw new AppError('Libro no encontrado', 404);
+  const [books] = await pool.query('SELECT id, estado, estado_aprobacion FROM libros WHERE id = ?', [libroId]);
+  if (books.length === 0 || books[0].estado === 'DESCONTINUADO' || books[0].estado_aprobacion !== 'APROBADO') {
+    throw new AppError('Libro no encontrado o no disponible en catalogo', 404);
   }
 
   const [existing] = await pool.query(
@@ -539,9 +558,9 @@ async function getMyFavorites(usuarioId) {
 }
 
 async function toggleFavorite(libroId, usuarioId) {
-  const [books] = await pool.query('SELECT id FROM libros WHERE id = ?', [libroId]);
-  if (books.length === 0) {
-    throw new AppError('Libro no encontrado', 404);
+  const [books] = await pool.query('SELECT id, estado, estado_aprobacion FROM libros WHERE id = ?', [libroId]);
+  if (books.length === 0 || books[0].estado === 'DESCONTINUADO' || books[0].estado_aprobacion !== 'APROBADO') {
+    throw new AppError('Libro no encontrado o no disponible en catalogo', 404);
   }
 
   const [existing] = await pool.query(
@@ -560,14 +579,21 @@ async function toggleFavorite(libroId, usuarioId) {
 
 // --- Parametrizacion: Categorias ---
 
-async function createCategory({ nombre, descripcion = null }) {
-  if (!nombre) throw new AppError('El nombre de la categoria es obligatorio', 400);
-  const slug = buildSlug(nombre);
+async function createCategory({ nombre, descripcion = null }, usuarioId = null, ipOrigen = null) {
+  if (!nombre || !String(nombre).trim()) throw new AppError('El nombre de la categoria es obligatorio', 400);
+  const cleanName = String(nombre).trim();
+  const slug = buildSlug(cleanName);
+  const [dup] = await pool.query('SELECT id FROM categorias WHERE slug = ? OR LOWER(nombre) = LOWER(?)', [slug, cleanName]);
+  if (dup.length > 0) throw new AppError('Ya existe una categoria con ese nombre', 409);
+
   const [res] = await pool.query(
     'INSERT INTO categorias (nombre, slug, descripcion) VALUES (?, ?, ?)',
-    [nombre.trim(), slug, descripcion]
+    [cleanName, slug, descripcion ? String(descripcion).trim() : null]
   );
-  return { id: res.insertId, nombre: nombre.trim(), slug, descripcion };
+  if (usuarioId) {
+    await logAudit({ usuarioId, accion: 'CREAR_CATEGORIA', entidad: 'categorias', entidadId: String(res.insertId), detalle: { nombre: cleanName }, ipOrigen });
+  }
+  return { id: res.insertId, nombre: cleanName, slug, descripcion };
 }
 
 async function updateCategory(id, { nombre, descripcion = null }, usuarioId, ipOrigen) {
@@ -600,13 +626,20 @@ async function deleteCategory(id, usuarioId, ipOrigen) {
 
 // --- Parametrizacion: Autores ---
 
-async function createAuthor({ nombre, nacionalidad = null, biografia = null }) {
-  if (!nombre) throw new AppError('El nombre del autor es obligatorio', 400);
+async function createAuthor({ nombre, nacionalidad = null, biografia = null }, usuarioId = null, ipOrigen = null) {
+  if (!nombre || !String(nombre).trim()) throw new AppError('El nombre del autor es obligatorio', 400);
+  const cleanName = String(nombre).trim();
+  const [dup] = await pool.query('SELECT id FROM autores WHERE LOWER(nombre) = LOWER(?)', [cleanName]);
+  if (dup.length > 0) throw new AppError('Ya existe un autor registrado con ese nombre', 409);
+
   const [res] = await pool.query(
     'INSERT INTO autores (nombre, nacionalidad, biografia) VALUES (?, ?, ?)',
-    [nombre.trim(), nacionalidad, biografia]
+    [cleanName, nacionalidad ? String(nacionalidad).trim() : null, biografia]
   );
-  return { id: res.insertId, nombre: nombre.trim(), nacionalidad, biografia };
+  if (usuarioId) {
+    await logAudit({ usuarioId, accion: 'CREAR_AUTOR', entidad: 'autores', entidadId: String(res.insertId), detalle: { nombre: cleanName }, ipOrigen });
+  }
+  return { id: res.insertId, nombre: cleanName, nacionalidad, biografia };
 }
 
 async function updateAuthor(id, { nombre, nacionalidad = null, biografia = null }, usuarioId, ipOrigen) {
@@ -638,13 +671,20 @@ async function deleteAuthor(id, usuarioId, ipOrigen) {
 
 // --- Parametrizacion: Editoriales ---
 
-async function createPublisher({ nombre, pais = null, sitio_web = null }) {
-  if (!nombre) throw new AppError('El nombre de la editorial es obligatorio', 400);
+async function createPublisher({ nombre, pais = null, sitio_web = null }, usuarioId = null, ipOrigen = null) {
+  if (!nombre || !String(nombre).trim()) throw new AppError('El nombre de la editorial es obligatorio', 400);
+  const cleanName = String(nombre).trim();
+  const [dup] = await pool.query('SELECT id FROM editoriales WHERE LOWER(nombre) = LOWER(?)', [cleanName]);
+  if (dup.length > 0) throw new AppError('Ya existe una editorial registrada con ese nombre', 409);
+
   const [res] = await pool.query(
     'INSERT INTO editoriales (nombre, pais, sitio_web) VALUES (?, ?, ?)',
-    [nombre.trim(), pais, sitio_web]
+    [cleanName, pais ? String(pais).trim() : null, sitio_web ? String(sitio_web).trim() : null]
   );
-  return { id: res.insertId, nombre: nombre.trim(), pais, sitio_web };
+  if (usuarioId) {
+    await logAudit({ usuarioId, accion: 'CREAR_EDITORIAL', entidad: 'editoriales', entidadId: String(res.insertId), detalle: { nombre: cleanName }, ipOrigen });
+  }
+  return { id: res.insertId, nombre: cleanName, pais, sitio_web };
 }
 
 async function updatePublisher(id, { nombre, pais = null, sitio_web = null }, usuarioId, ipOrigen) {
@@ -676,16 +716,24 @@ async function deletePublisher(id, usuarioId, ipOrigen) {
 
 // --- Parametrizacion: Formatos ---
 
-async function createFormat({ codigo, nombre, descripcion = null, requiere_stock = 1 }) {
-  if (!codigo || !nombre) {
+async function createFormat({ codigo, nombre, descripcion = null, requiere_stock = 1 }, usuarioId = null, ipOrigen = null) {
+  if (!codigo || !String(codigo).trim() || !nombre || !String(nombre).trim()) {
     throw new AppError('El codigo y el nombre del formato son obligatorios', 400);
   }
-  const cleanCode = codigo.trim().toUpperCase().replace(/\s+/g, '_');
+  const cleanCode = String(codigo).trim().toUpperCase().replace(/\s+/g, '_');
+  const cleanName = String(nombre).trim();
+  const [dup] = await pool.query('SELECT id FROM formatos WHERE codigo = ? OR LOWER(nombre) = LOWER(?)', [cleanCode, cleanName]);
+  if (dup.length > 0) throw new AppError('Ya existe un formato con ese codigo o nombre', 409);
+
+  const reqStock = requiere_stock === false || requiere_stock === 0 || requiere_stock === '0' ? 0 : 1;
   const [res] = await pool.query(
     'INSERT INTO formatos (codigo, nombre, descripcion, requiere_stock) VALUES (?, ?, ?, ?)',
-    [cleanCode, nombre.trim(), descripcion, requiere_stock ? 1 : 0]
+    [cleanCode, cleanName, descripcion ? String(descripcion).trim() : null, reqStock]
   );
-  return { id: res.insertId, codigo: cleanCode, nombre: nombre.trim(), descripcion, requiere_stock: requiere_stock ? 1 : 0 };
+  if (usuarioId) {
+    await logAudit({ usuarioId, accion: 'CREAR_FORMATO', entidad: 'formatos', entidadId: String(res.insertId), detalle: { codigo: cleanCode, nombre: cleanName }, ipOrigen });
+  }
+  return { id: res.insertId, codigo: cleanCode, nombre: cleanName, descripcion, requiere_stock: reqStock };
 }
 
 async function updateFormat(id, { codigo, nombre, descripcion = null, requiere_stock = 1 }, usuarioId, ipOrigen) {
@@ -959,46 +1007,25 @@ async function listMyPublications(usuarioId) {
   return rows;
 }
 
-async function getMyPublicationForEditor(id, usuarioId, userPerms = []) {
+async function getMyPublicationForEditor(id, usuarioId) {
   const [rows] = await pool.query('SELECT * FROM libros WHERE id = ?', [id]);
   if (rows.length === 0) {
     throw new AppError('Libro no encontrado', 404);
   }
   const book = rows[0];
-  const isStaff = userPerms.includes('CATALOGO_EDITAR');
-  if (book.publicado_por !== usuarioId && !isStaff) {
-    throw new AppError('No tienes permiso para editar esta publicacion', 403);
+  if (book.publicado_por !== usuarioId) {
+    throw new AppError('Solo el proveedor propietario puede consultar o modificar esta publicacion', 403);
   }
   return book;
 }
 
 async function ensureUserSupplier(usuarioId) {
-  const [existing] = await pool.query('SELECT * FROM proveedores WHERE usuario_id = ? LIMIT 1', [usuarioId]);
-  if (existing.length > 0) {
-    if (!existing[0].activo) {
-      throw new AppError('Tu registro como proveedor se encuentra inactivo. Contacta al administrador.', 403);
-    }
-    return existing[0];
+  const { resolveOrCreateUserSupplier } = require('./royaltyService');
+  const supplier = await resolveOrCreateUserSupplier(usuarioId);
+  if (!supplier.activo) {
+    throw new AppError('Tu registro como proveedor se encuentra inactivo. Contacta al administrador.', 403);
   }
-
-  const [users] = await pool.query(
-    'SELECT id, nombre, apellido, email, telefono, direccion, documento_identidad FROM usuarios WHERE id = ?',
-    [usuarioId]
-  );
-  if (users.length === 0) {
-    throw new AppError('Usuario publicador no encontrado', 404);
-  }
-  const u = users[0];
-  const nombreRazon = `${u.nombre} ${u.apellido}`.trim();
-  const nitDoc = (u.documento_identidad && String(u.documento_identidad).trim()) || `PROV-${usuarioId.slice(0, 8).toUpperCase()}`;
-
-  const [res] = await pool.query(
-    `INSERT INTO proveedores (tipo_proveedor, usuario_id, nombre_razon_social, nit_documento, contacto_nombre, email, telefono, direccion, activo, creado_por)
-     VALUES ('USUARIO_PROVEEDOR', ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-    [usuarioId, nombreRazon, nitDoc, nombreRazon, u.email, u.telefono || null, u.direccion || null, usuarioId]
-  );
-  const [created] = await pool.query('SELECT * FROM proveedores WHERE id = ?', [res.insertId]);
-  return created[0];
+  return supplier;
 }
 
 async function listSuppliers() {
@@ -1028,7 +1055,11 @@ async function createSupplier(data, usuarioId, ipOrigen) {
     activo = true
   } = data;
 
-  const pct = Math.min(Math.max(Number(porcentaje_participacion ?? 80), 0), 100);
+  const rawPct = porcentaje_participacion ?? 80;
+  const pct = Number(rawPct);
+  if (Number.isNaN(pct) || pct < 0 || pct > 100) {
+    throw new AppError('El porcentaje de participacion del proveedor debe estar entre 0% y 100%', 400);
+  }
 
   if (!nombre_razon_social || !String(nombre_razon_social).trim()) {
     throw new AppError('El nombre o razon social del proveedor es obligatorio', 400);
@@ -1125,8 +1156,11 @@ async function updateSupplier(id, data, usuarioId, ipOrigen) {
 
   const nextActivo = data.activo !== undefined ? (data.activo === false || data.activo === 0 ? 0 : 1) : current.activo;
   const nextPct = data.porcentaje_participacion !== undefined
-    ? Math.min(Math.max(Number(data.porcentaje_participacion) || 0, 0), 100)
+    ? Number(data.porcentaje_participacion)
     : Number(current.porcentaje_participacion ?? 80);
+  if (Number.isNaN(nextPct) || nextPct < 0 || nextPct > 100) {
+    throw new AppError('El porcentaje de participacion del proveedor debe estar entre 0% y 100%', 400);
+  }
 
   await pool.query(
     `UPDATE proveedores SET
@@ -1252,7 +1286,7 @@ async function reviewBookApproval(id, { estado_aprobacion, observacion_revision 
     ipOrigen
   });
 
-  return getBookById(id);
+  return getBookById(id, { id: usuarioId, permisos: ['CATALOGO_APROBAR'] });
 }
 
 async function createMyPublication(data, usuarioId, ipOrigen) {
@@ -1267,8 +1301,9 @@ async function createMyPublication(data, usuarioId, ipOrigen) {
       publicado_por: usuarioId,
       proveedor_id: supplier.id,
       ingresado_por: usuarioId,
-      aprobado_por: null,
-      estado_aprobacion: 'PENDIENTE_REVISION',
+      aprobado_por: usuarioId,
+      estado_aprobacion: 'APROBADO',
+      observacion_revision: 'Publicacion directa por proveedor autorizado',
       documento_ingreso: autoDoc,
       archivo_digital_url: sanitizePrivateDocRef(data.archivo_digital_url)
     },
@@ -1290,10 +1325,10 @@ async function updateMyPublication(id, data, usuarioId, userPerms = [], ipOrigen
       ...data,
       proveedor_id: supplier.id,
       archivo_digital_url: nextArchivoUrl,
-      estado_aprobacion: 'PENDIENTE_REVISION',
-      aprobado_por: null,
-      fecha_aprobacion: null,
-      observacion_revision: 'Modificado por publicador; pendiente de validacion editorial'
+      estado_aprobacion: 'APROBADO',
+      aprobado_por: usuarioId,
+      fecha_aprobacion: new Date(),
+      observacion_revision: 'Actualizacion directa por proveedor autorizado'
     },
     usuarioId,
     ipOrigen

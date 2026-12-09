@@ -88,7 +88,7 @@ async function forgotPassword(req, res, next) {
     const result = await authService.requestPasswordReset(req.body, req.ip);
     res.status(200).json({
       status: 'ok',
-      message: 'Codigo de recuperacion generado correctamente',
+      message: 'Si el correo esta registrado y activo, recibiras un codigo temporal de recuperacion.',
       data: result
     });
   } catch (error) {

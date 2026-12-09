@@ -3,17 +3,65 @@ const { pool } = require('../config/database');
 const AppError = require('../utils/appError');
 const { logAudit } = require('./auditService');
 
+function maskAccountNumber(accountNumber) {
+  const clean = String(accountNumber || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 4) return '*'.repeat(clean.length);
+  return `${'*'.repeat(Math.max(clean.length - 4, 4))}${clean.slice(-4)}`;
+}
+
+function roundMoney(value) {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
+
 function calculateRoyaltySplit(valorBruto, porcentajeProveedor = 80) {
-  const gross = Math.max(Number(valorBruto) || 0, 0);
-  const pct = Math.min(Math.max(Number(porcentajeProveedor ?? 80), 0), 100);
-  const montoProveedor = Math.round(gross * (pct / 100) * 100) / 100;
-  const comisionLibreria = Math.round((gross - montoProveedor) * 100) / 100;
+  const gross = Number(valorBruto);
+  const pct = Number(porcentajeProveedor ?? 80);
+  if (Number.isNaN(gross) || gross < 0) {
+    throw new AppError('El valor bruto para calculo de regalias no puede ser negativo', 400);
+  }
+  if (Number.isNaN(pct) || pct < 0 || pct > 100) {
+    throw new AppError('El porcentaje de participacion del proveedor debe estar entre 0% y 100%', 400);
+  }
+
+  const roundedGross = roundMoney(gross);
+  const montoProveedor = roundMoney(roundedGross * (pct / 100));
+  const comisionLibreria = roundMoney(roundedGross - montoProveedor);
   return {
-    valor_bruto: Math.round(gross * 100) / 100,
-    porcentaje_proveedor: pct,
+    valor_bruto: roundedGross,
+    porcentaje_proveedor: roundMoney(pct),
     monto_proveedor: montoProveedor,
     comision_libreria: comisionLibreria
   };
+}
+
+function calculateOrderRoyaltyAllocations(order, details = []) {
+  const subtotalNum = roundMoney(order?.subtotal || 0);
+  const totalNum = roundMoney(order?.total || 0);
+  const effectiveTotal = Math.min(Math.max(totalNum, 0), subtotalNum || totalNum);
+  const supplierItems = details.filter((item) => item.proveedor_id && Number(item.subtotal) > 0);
+  if (supplierItems.length === 0 || effectiveTotal <= 0) {
+    return [];
+  }
+
+  const prorateFactor = subtotalNum > 0 ? Math.min(Math.max(effectiveTotal / subtotalNum, 0), 1) : 1;
+  const totalSupplierGrossTarget = roundMoney(
+    supplierItems.reduce((acc, it) => acc + (Number(it.subtotal) || 0), 0) * prorateFactor
+  );
+
+  let allocatedSoFar = 0;
+  return supplierItems.map((item, idx) => {
+    const rawSubtotal = Number(item.subtotal) || 0;
+    const netBruto = idx === supplierItems.length - 1
+      ? Math.max(roundMoney(totalSupplierGrossTarget - allocatedSoFar), 0)
+      : roundMoney(rawSubtotal * prorateFactor);
+    allocatedSoFar = roundMoney(allocatedSoFar + netBruto);
+    const split = calculateRoyaltySplit(netBruto, item.porcentaje_participacion ?? 80);
+    return {
+      item,
+      split
+    };
+  }).filter((entry) => entry.split.valor_bruto > 0);
 }
 
 async function resolveOrCreateUserSupplier(usuarioId) {
@@ -23,7 +71,7 @@ async function resolveOrCreateUserSupplier(usuarioId) {
   }
 
   const [users] = await pool.query(
-    'SELECT id, nombre, apellido, email, telefono, direccion, documento_identidad FROM usuarios WHERE id = ?',
+    'SELECT id, nombre, apellido, email, telefono, documento_identidad FROM usuarios WHERE id = ?',
     [usuarioId]
   );
   if (users.length === 0) {
@@ -34,9 +82,9 @@ async function resolveOrCreateUserSupplier(usuarioId) {
   const nitDoc = (u.documento_identidad && String(u.documento_identidad).trim()) || `PROV-${usuarioId.slice(0, 8).toUpperCase()}`;
 
   const [res] = await pool.query(
-    `INSERT INTO proveedores (tipo_proveedor, usuario_id, nombre_razon_social, nit_documento, contacto_nombre, email, telefono, direccion, activo, creado_por)
-     VALUES ('USUARIO_PROVEEDOR', ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-    [usuarioId, nombreRazon, nitDoc, nombreRazon, u.email, u.telefono || null, u.direccion || null, usuarioId]
+    `INSERT INTO proveedores (tipo_proveedor, usuario_id, nombre_razon_social, nit_documento, contacto_nombre, email, telefono, activo, creado_por)
+     VALUES ('USUARIO_PROVEEDOR', ?, ?, ?, ?, ?, ?, 1, ?)`,
+    [usuarioId, nombreRazon, nitDoc, nombreRazon, u.email, u.telefono || null, usuarioId]
   );
   const [created] = await pool.query('SELECT * FROM proveedores WHERE id = ?', [res.insertId]);
   return created[0];
@@ -64,18 +112,9 @@ async function recordRoyaltiesForOrder(connection, orderId) {
     [orderId]
   );
 
-  const subtotalNum = Number(order.subtotal) || 0;
-  const totalNum = Number(order.total) || 0;
-  const prorateFactor = subtotalNum > 0 ? Math.min(Math.max(totalNum / subtotalNum, 0), 1) : 1;
+  const allocations = calculateOrderRoyaltyAllocations(order, details);
 
-  for (const item of details) {
-    if (!item.proveedor_id) continue;
-    const rawSubtotal = Number(item.subtotal) || 0;
-    const netBruto = Math.round(rawSubtotal * prorateFactor * 100) / 100;
-    if (netBruto <= 0) continue;
-
-    const split = calculateRoyaltySplit(netBruto, item.porcentaje_participacion ?? 80);
-
+  for (const { item, split } of allocations) {
     await connection.query(
       `INSERT IGNORE INTO regalias_proveedor (
         id, proveedor_id, libro_id, pedido_id, detalle_pedido_id,
@@ -100,6 +139,17 @@ async function recordRoyaltiesForOrder(connection, orderId) {
 }
 
 async function cancelOrderRoyalties(connection, orderId) {
+  const [liquidated] = await connection.query(
+    `SELECT id FROM regalias_proveedor WHERE pedido_id = ? AND estado = 'LIQUIDADA' LIMIT 1`,
+    [orderId]
+  );
+  if (liquidated.length > 0) {
+    throw new AppError(
+      'No se puede cancelar este pedido porque sus regalias ya fueron liquidadas al proveedor',
+      409
+    );
+  }
+
   await connection.query(
     `UPDATE regalias_proveedor
      SET estado = 'ANULADA'
@@ -158,6 +208,7 @@ async function getMySupplierDashboard(usuarioId) {
       banco_billetera: supplier.banco_billetera || '',
       tipo_cuenta: supplier.tipo_cuenta || '',
       numero_cuenta: supplier.numero_cuenta || '',
+      numero_cuenta_enmascarada: maskAccountNumber(supplier.numero_cuenta),
       activo: Boolean(supplier.activo)
     },
     resumen: {
@@ -246,7 +297,9 @@ async function getMyPublicationTraceability(bookId, usuarioId, userPerms = []) {
 
   const [securityEvents] = await pool.query(
     `SELECT a.accion, a.detalle, a.creado_en,
-            CONCAT(u.nombre, ' ', u.apellido) AS usuario_nombre
+            ${isStaff
+              ? "CONCAT(u.nombre, ' ', u.apellido)"
+              : "CONCAT(LEFT(u.nombre, 2), '*** ', LEFT(u.apellido, 1), '.')"} AS usuario_nombre
      FROM auditoria_acciones a
      LEFT JOIN usuarios u ON a.usuario_id = u.id
      WHERE a.entidad = 'libros' AND a.entidad_id = ?
@@ -255,11 +308,32 @@ async function getMyPublicationTraceability(bookId, usuarioId, userPerms = []) {
     [bookId]
   );
 
+  const sanitizedEvents = securityEvents.map((ev) => {
+    let parsedDetail = ev.detalle;
+    if (!isStaff && ev.detalle) {
+      try {
+        const obj = typeof ev.detalle === 'string' ? JSON.parse(ev.detalle) : ev.detalle;
+        parsedDetail = {
+          tipo_acceso: obj.tipo_acceso || undefined,
+          modo_documento: obj.modo_documento || undefined,
+          evento: obj.evento || undefined,
+          estado_nuevo: obj.estado_nuevo || undefined
+        };
+      } catch {
+        parsedDetail = null;
+      }
+    }
+    return {
+      ...ev,
+      detalle: parsedDetail
+    };
+  });
+
   return {
     libro: book,
     operaciones: operations,
     inventario: inventory,
-    eventos_auditoria: securityEvents
+    eventos_auditoria: sanitizedEvents
   };
 }
 
@@ -279,7 +353,10 @@ async function listSupplierSettlementSummary() {
               pr.porcentaje_participacion, pr.banco_billetera, pr.tipo_cuenta, pr.numero_cuenta, pr.activo, u.email
      ORDER BY saldo_pendiente DESC, pr.nombre_razon_social ASC`
   );
-  return rows;
+  return rows.map((row) => ({
+    ...row,
+    numero_cuenta_enmascarada: maskAccountNumber(row.numero_cuenta)
+  }));
 }
 
 async function listSettlements() {
@@ -403,6 +480,8 @@ async function createSupplierSettlement(
 
 module.exports = {
   calculateRoyaltySplit,
+  calculateOrderRoyaltyAllocations,
+  resolveOrCreateUserSupplier,
   recordRoyaltiesForOrder,
   cancelOrderRoyalties,
   getMySupplierDashboard,

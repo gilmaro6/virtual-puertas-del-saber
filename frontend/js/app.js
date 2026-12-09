@@ -120,6 +120,12 @@ async function loadMetadata() {
     const categories = catalogMeta.categorias || [];
     const formats = catalogMeta.formatos || [];
     const authors = catalogMeta.autores || [];
+    const publishers = catalogMeta.editoriales || [];
+
+    const prevCatFilter = categoryFilter.value;
+    const prevFmtFilter = formatFilter.value;
+    categoryFilter.innerHTML = '<option value="">Todas las categorias</option>';
+    formatFilter.innerHTML = '<option value="">Todos los formatos</option>';
 
     categories.forEach((cat) => {
       const opt = document.createElement('option');
@@ -127,6 +133,7 @@ async function loadMetadata() {
       opt.textContent = cat.nombre;
       categoryFilter.appendChild(opt);
     });
+    categoryFilter.value = prevCatFilter;
 
     formats.forEach((fmt) => {
       const opt = document.createElement('option');
@@ -134,10 +141,12 @@ async function loadMetadata() {
       opt.textContent = fmt.nombre;
       formatFilter.appendChild(opt);
     });
+    formatFilter.value = prevFmtFilter;
 
     const fillPubSelect = (id, list, placeholder) => {
       const el = document.getElementById(id);
       if (!el) return;
+      const prevVal = el.value;
       el.innerHTML = placeholder ? `<option value="">${placeholder}</option>` : '';
       list.forEach((item) => {
         const opt = document.createElement('option');
@@ -145,9 +154,13 @@ async function loadMetadata() {
         opt.textContent = item.nombre;
         el.appendChild(opt);
       });
+      if (prevVal && list.some((item) => String(item.id) === String(prevVal))) {
+        el.value = prevVal;
+      }
     };
     fillPubSelect('pubCategoria', categories, 'Seleccionar categoria...');
     fillPubSelect('pubAutor', authors, 'Autor o publicador propio...');
+    fillPubSelect('pubEditorial', publishers, 'Editorial o sello propio...');
     fillPubSelect('pubFormato', formats, null);
 
     categoryPills.innerHTML = [
@@ -810,7 +823,7 @@ document.getElementById('forgotPasswordForm').addEventListener('submit', async (
     });
     document.getElementById('resetPasswordForm').classList.remove('d-none');
     showAlert(
-      `Codigo temporal generado (valido por ${res.data.expira_minutos} min). <strong>Codigo de demostracion: ${res.data.codigo_demo}</strong>`,
+      `Si el correo esta registrado y activo, se genero un codigo temporal valido por ${res.data?.expira_minutos || 15} min. En entorno local puedes consultarlo en el log seguro del servidor backend.`,
       'info',
       authAlert
     );
@@ -1061,14 +1074,14 @@ function updateCheckoutDeliveryUI() {
       cashSub.textContent = needsPhysical ? 'Efectivo al recibir' : 'Solo envios fisicos';
     }
     if (!needsPhysical && document.getElementById('paymentMethod').value === 'EFECTIVO') {
-      selectPaymentMethod('TARJETA');
+      selectPaymentMethod('MERCADOPAGO');
     }
   }
 }
 
 function selectPaymentMethod(method) {
   if (method === 'EFECTIVO' && !requiresPhysicalShipping()) {
-    method = 'TARJETA';
+    method = 'MERCADOPAGO';
   }
   document.getElementById('paymentMethod').value = method;
 
@@ -1076,6 +1089,8 @@ function selectPaymentMethod(method) {
     btn.classList.toggle('active', btn.dataset.method === method);
   });
 
+  const mpPanel = document.getElementById('paymentFieldsMercadoPago');
+  if (mpPanel) mpPanel.classList.toggle('d-none', method !== 'MERCADOPAGO');
   document.getElementById('paymentFieldsCard').classList.toggle('d-none', method !== 'TARJETA');
   document.getElementById('paymentFieldsPse').classList.toggle('d-none', method !== 'PSE');
   document.getElementById('paymentFieldsTransfer').classList.toggle('d-none', method !== 'TRANSFERENCIA');
@@ -1276,7 +1291,7 @@ async function finalizeOrderSubmission(payload) {
     document.getElementById('ccPreviewHolder').textContent = 'NOMBRE DEL TITULAR';
     document.getElementById('ccPreviewExp').textContent = 'MM/AA';
     document.getElementById('ccBrandBadge').textContent = 'TARJETA';
-    selectPaymentMethod('TARJETA');
+    selectPaymentMethod('MERCADOPAGO');
 
     bootstrap.Modal.getOrCreateInstance(document.getElementById('checkoutModal')).hide();
     await loadCart();
@@ -1363,6 +1378,38 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
 
   if (needsPhysical && (!direccion_envio || !ciudad)) {
     showAlert('Ingresa la direccion y ciudad de envio para los libros fisicos de tu pedido.', 'warning', checkoutAlert);
+    return;
+  }
+
+  if (metodo_pago === 'MERCADOPAGO') {
+    const overlay = document.getElementById('checkoutProcessingOverlay');
+    const procTitle = document.getElementById('processingTitle');
+    const procSub = document.getElementById('processingSubtitle');
+    overlay.classList.remove('d-none');
+    procTitle.textContent = 'Conectando con Mercado Pago Sandbox...';
+    procSub.textContent = 'Creando orden pendiente y preferencia oficial de Checkout Pro en COP...';
+
+    try {
+      const returnPageUrl = `${window.location.origin}${window.location.pathname}`;
+      const res = await apiRequest('/orders/checkout/mercadopago', {
+        method: 'POST',
+        body: JSON.stringify({
+          metodo_pago: 'MERCADOPAGO',
+          codigo_cupon,
+          direccion_envio,
+          ciudad,
+          return_page_url: returnPageUrl
+        })
+      });
+
+      clearAppliedCoupon();
+      procTitle.textContent = 'Redirigiendo a Mercado Pago Sandbox...';
+      procSub.textContent = `Orden ${res.data.numero_orden} creada. Abriendo pasarela oficial...`;
+      window.location.href = res.data.checkout_url;
+    } catch (error) {
+      overlay.classList.add('d-none');
+      showAlert(error.message, 'danger', checkoutAlert);
+    }
     return;
   }
 
@@ -1466,7 +1513,50 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
   });
 });
 
-function handleReturnedPayment() {
+async function handleReturnedPayment() {
+  const params = new URLSearchParams(window.location.search);
+  const mpOutcome = params.get('mp_outcome');
+  const mpOrderId = params.get('order_id');
+  const mpPaymentId = params.get('payment_id') || params.get('collection_id');
+  const mpStatus = params.get('status') || params.get('collection_status');
+
+  if ((mpOutcome || mpPaymentId) && getToken()) {
+    window.history.replaceState({}, document.title, window.location.pathname);
+    try {
+      const verifyRes = await apiRequest('/orders/checkout/mercadopago/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          order_id: mpOrderId || null,
+          payment_id: mpPaymentId && mpPaymentId !== 'null' ? mpPaymentId : null,
+          outcome: mpOutcome || mpStatus || null
+        })
+      });
+      await Promise.all([loadCart(), loadBooks()]);
+      const verified = verifyRes.data || {};
+      const ord = verified.order;
+
+      if (verified.gateway_status === 'approved' && ord) {
+        document.getElementById('orderSuccessMessage').innerHTML =
+          `Pago verificado con <strong>Mercado Pago Sandbox</strong>.<br>Pedido <strong>${ord.numero_orden}</strong> aprobado por <strong>${formatCurrency(ord.total)}</strong>${ord.pago?.referencia_transaccion ? `<br><span class="small text-muted">Transaccion: <strong>${ord.pago.referencia_transaccion}</strong></span>` : ''}`;
+        document.getElementById('orderSuccessInvoiceLink').href = `factura.html?orderId=${ord.id}`;
+        new bootstrap.Modal(document.getElementById('orderSuccessModal')).show();
+      } else if (['rejected', 'cancelled', 'refunded', 'charged_back'].includes(verified.gateway_status)) {
+        showAlert(
+          `<strong>Pago rechazado/cancelado en Mercado Pago Sandbox:</strong> estado <code>${verified.gateway_status}</code>${verified.status_detail ? ` (${verified.status_detail})` : ''}. Tu carrito permanece disponible para reintentar.`,
+          'danger'
+        );
+      } else {
+        showAlert(
+          `Tu pago en Mercado Pago se encuentra pendiente de confirmacion (${verified.gateway_status || 'pending'}).`,
+          'warning'
+        );
+      }
+    } catch (error) {
+      showAlert(`No se pudo verificar el retorno de Mercado Pago: ${error.message}`, 'danger');
+    }
+    return;
+  }
+
   const raw = sessionStorage.getItem('pds_payment_result');
   if (!raw) return;
   sessionStorage.removeItem('pds_payment_result');
@@ -1848,6 +1938,7 @@ async function editMyPublication(bookId) {
     document.getElementById('pubTitulo').value = b.titulo || '';
     document.getElementById('pubCategoria').value = b.categoria_id || '';
     document.getElementById('pubAutor').value = b.autor_id || '';
+    document.getElementById('pubEditorial').value = b.editorial_id || '';
     document.getElementById('pubFormato').value = b.formato_id || '';
     document.getElementById('pubModalidad').value = b.modalidad_oferta || 'ALQUILER';
     document.getElementById('pubPrecioVenta').value = Number(b.precio_venta) || 0;
@@ -2201,6 +2292,97 @@ document.getElementById('pubTextFileInput').addEventListener('change', (e) => {
   reader.readAsDataURL(file);
 });
 
+const PUB_QUICK_PARAM_MAP = {
+  category: {
+    title: 'Crear nueva categoria',
+    endpoint: '/books/categories',
+    selectId: 'pubCategoria',
+    extraLabel: 'Descripcion (opcional)',
+    buildBody: (name, extra) => ({ nombre: name, descripcion: extra || null })
+  },
+  author: {
+    title: 'Crear nuevo autor',
+    endpoint: '/books/authors',
+    selectId: 'pubAutor',
+    extraLabel: 'Nacionalidad (opcional)',
+    buildBody: (name, extra) => ({ nombre: name, nacionalidad: extra || null })
+  },
+  publisher: {
+    title: 'Crear nueva editorial',
+    endpoint: '/books/publishers',
+    selectId: 'pubEditorial',
+    extraLabel: 'Pais (opcional)',
+    buildBody: (name, extra) => ({ nombre: name, pais: extra || null })
+  },
+  format: {
+    title: 'Crear nuevo formato',
+    endpoint: '/books/formats',
+    selectId: 'pubFormato',
+    needsCode: true,
+    needsStockFlag: true,
+    extraLabel: 'Descripcion (opcional)',
+    buildBody: (name, extra, code, requiresStock) => ({
+      codigo: code,
+      nombre: name,
+      descripcion: extra || null,
+      requiere_stock: requiresStock ? 1 : 0
+    })
+  }
+};
+
+function openPubQuickParam(type) {
+  const cfg = PUB_QUICK_PARAM_MAP[type];
+  if (!cfg) return;
+  document.getElementById('pubQuickParamType').value = type;
+  document.getElementById('pubQuickParamTitle').textContent = cfg.title;
+  document.getElementById('pubQuickExtraLabel').textContent = cfg.extraLabel;
+  document.getElementById('pubQuickCodeGroup').classList.toggle('d-none', !cfg.needsCode);
+  document.getElementById('pubQuickStockGroup').classList.toggle('d-none', !cfg.needsStockFlag);
+  document.getElementById('pubQuickCode').value = '';
+  document.getElementById('pubQuickName').value = '';
+  document.getElementById('pubQuickExtra').value = '';
+  document.getElementById('pubQuickRequiresStock').checked = false;
+  document.getElementById('pubQuickParamBox').classList.remove('d-none');
+}
+
+function closePubQuickParam() {
+  document.getElementById('pubQuickParamBox').classList.add('d-none');
+}
+
+async function savePubQuickParam() {
+  const type = document.getElementById('pubQuickParamType').value;
+  const cfg = PUB_QUICK_PARAM_MAP[type];
+  const pubAlert = document.getElementById('pubAlert');
+  if (!cfg) return;
+
+  const name = document.getElementById('pubQuickName').value.trim();
+  const extra = document.getElementById('pubQuickExtra').value.trim();
+  const code = document.getElementById('pubQuickCode').value.trim();
+  const requiresStock = document.getElementById('pubQuickRequiresStock').checked;
+
+  if (!name || (cfg.needsCode && !code)) {
+    showAlert('Completa los campos obligatorios para crear el parametro.', 'warning', pubAlert);
+    return;
+  }
+
+  try {
+    const res = await apiRequest(cfg.endpoint, {
+      method: 'POST',
+      body: JSON.stringify(cfg.buildBody(name, extra, code, requiresStock))
+    });
+    const createdId = res.data?.id;
+    await loadMetadata();
+    if (createdId) {
+      document.getElementById(cfg.selectId).value = String(createdId);
+      if (cfg.selectId === 'pubFormato') updatePubFormFields();
+    }
+    closePubQuickParam();
+    showAlert(`${cfg.title}: "${name}" creado y seleccionado correctamente.`, 'success', pubAlert);
+  } catch (error) {
+    showAlert(error.message, 'danger', pubAlert);
+  }
+}
+
 document.getElementById('myPublicationForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const pubAlert = document.getElementById('pubAlert');
@@ -2211,6 +2393,7 @@ document.getElementById('myPublicationForm').addEventListener('submit', async (e
     titulo: document.getElementById('pubTitulo').value,
     categoria_id: document.getElementById('pubCategoria').value || null,
     autor_id: document.getElementById('pubAutor').value || null,
+    editorial_id: document.getElementById('pubEditorial').value || null,
     formato_id: document.getElementById('pubFormato').value,
     modalidad_oferta: document.getElementById('pubModalidad').value,
     precio_venta: Number(document.getElementById('pubPrecioVenta').value) || 0,
@@ -2226,10 +2409,10 @@ document.getElementById('myPublicationForm').addEventListener('submit', async (e
   try {
     if (id) {
       await apiRequest(`/books/my-publications/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
-      showAlert('Tu libro fue actualizado con proteccion en el catalogo.', 'success', pubAlert);
+      showAlert('Tu libro fue actualizado directamente y ya esta visible en el catalogo.', 'success', pubAlert);
     } else {
       await apiRequest('/books/my-publications', { method: 'POST', body: JSON.stringify(payload) });
-      showAlert('Tu libro fue publicado con proteccion en el catalogo.', 'success', pubAlert);
+      showAlert('Tu libro fue publicado directamente y ya esta disponible en el catalogo.', 'success', pubAlert);
     }
     resetPublicationForm();
     await loadMyPublications();
@@ -2313,7 +2496,7 @@ async function initStore() {
   await syncSessionPermissions();
   await Promise.all([loadMetadata(), loadFavoritesIds(), loadCart()]);
   await loadBooks();
-  handleReturnedPayment();
+  await handleReturnedPayment();
 
   const sharedBookId = new URLSearchParams(window.location.search).get('bookId');
   if (sharedBookId) {

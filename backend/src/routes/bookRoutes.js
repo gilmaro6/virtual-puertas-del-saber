@@ -1,6 +1,6 @@
 const express = require('express');
 const bookController = require('../controllers/bookController');
-const { verifyToken, requirePermission } = require('../middlewares/authMiddleware');
+const { verifyToken, optionalVerifyToken, requirePermission } = require('../middlewares/authMiddleware');
 const { validateBookPayload } = require('../middlewares/validators');
 
 const router = express.Router();
@@ -34,7 +34,7 @@ router.post('/my-publications', verifyToken, requirePermission('PUBLICAR_LIBROS_
 router.put('/my-publications/:id', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS'), validateBookPayload, bookController.updateMyPublication);
 router.delete('/my-publications/:id', verifyToken, requirePermission('PUBLICAR_LIBROS_PROPIOS'), bookController.deleteMyPublication);
 
-router.get('/:id', bookController.getBookById);
+router.get('/:id', optionalVerifyToken, bookController.getBookById);
 
 // Contenido editable para administrador/bibliotecario o revisor editorial
 router.get('/:id/editor', verifyToken, requirePermission('CATALOGO_EDITAR', 'CATALOGO_APROBAR'), bookController.getBookForEditor);
@@ -44,20 +44,20 @@ router.patch('/:id/approval', verifyToken, requirePermission('CATALOGO_APROBAR')
 router.post('/:id/favorite', verifyToken, requirePermission('COMPRAR_LIBROS', 'ALQUILAR_LIBROS', 'LEER_LIBROS_DIGITALES'), bookController.toggleFavorite);
 router.post('/:id/reviews', verifyToken, requirePermission('ESCRIBIR_RESENAS'), bookController.addOrUpdateReview);
 
-// Parametrizacion del catalogo
-router.post('/categories', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.createCategory);
+// Parametrizacion del catalogo (alta permitida tambien a proveedores al publicar; edicion/eliminacion solo admin/bibliotecario)
+router.post('/categories', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR', 'PUBLICAR_LIBROS_PROPIOS'), bookController.createCategory);
 router.put('/categories/:id', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.updateCategory);
 router.delete('/categories/:id', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.deleteCategory);
 
-router.post('/authors', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.createAuthor);
+router.post('/authors', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR', 'PUBLICAR_LIBROS_PROPIOS'), bookController.createAuthor);
 router.put('/authors/:id', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.updateAuthor);
 router.delete('/authors/:id', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.deleteAuthor);
 
-router.post('/publishers', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.createPublisher);
+router.post('/publishers', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR', 'PUBLICAR_LIBROS_PROPIOS'), bookController.createPublisher);
 router.put('/publishers/:id', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.updatePublisher);
 router.delete('/publishers/:id', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.deletePublisher);
 
-router.post('/formats', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.createFormat);
+router.post('/formats', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR', 'PUBLICAR_LIBROS_PROPIOS'), bookController.createFormat);
 router.put('/formats/:id', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.updateFormat);
 router.delete('/formats/:id', verifyToken, requirePermission('PARAMETRIZACION_GESTIONAR'), bookController.deleteFormat);
 

@@ -11,7 +11,7 @@ async function listCoupons(req, res, next) {
 
 async function validateCoupon(req, res, next) {
   try {
-    const result = await couponService.validateCouponCode(req.body.codigo, req.body.subtotal);
+    const result = await couponService.validateCouponCode(req.body.codigo, req.body.subtotal, req.user.id);
     res.status(200).json({ status: 'ok', message: 'Cupon aplicado correctamente', data: result });
   } catch (error) {
     next(error);

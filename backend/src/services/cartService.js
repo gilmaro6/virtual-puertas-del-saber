@@ -35,13 +35,17 @@ async function addItem(usuarioId, { libro_id, tipo_operacion = 'COMPRA', cantida
     throw new AppError('El identificador del libro es obligatorio', 400);
   }
 
-  const qty = Math.max(Number(cantidad) || 1, 1);
+  const rawQty = Number(cantidad);
+  if (!Number.isInteger(rawQty) || rawQty < 1 || rawQty > 50) {
+    throw new AppError('La cantidad debe ser un numero entero entre 1 y 50', 400);
+  }
+  const qty = rawQty;
   if (!['COMPRA', 'ALQUILER'].includes(tipo_operacion)) {
     throw new AppError('Tipo de operacion invalido', 400);
   }
 
   const [books] = await pool.query(
-    `SELECT l.id, l.titulo, f.codigo AS formato, f.requiere_stock, l.stock_fisico, l.estado, l.modalidad_oferta
+    `SELECT l.id, l.titulo, f.codigo AS formato, f.requiere_stock, l.stock_fisico, l.estado, l.estado_aprobacion, l.modalidad_oferta
      FROM libros l
      INNER JOIN formatos f ON l.formato_id = f.id
      WHERE l.id = ?`,
@@ -53,6 +57,9 @@ async function addItem(usuarioId, { libro_id, tipo_operacion = 'COMPRA', cantida
   }
 
   const book = books[0];
+  if (book.estado_aprobacion !== 'APROBADO') {
+    throw new AppError('Este libro aun no se encuentra aprobado para comercializacion', 400);
+  }
   if (book.estado === 'DESCONTINUADO') {
     throw new AppError('Este libro no se encuentra disponible', 400);
   }
@@ -92,8 +99,8 @@ async function addItem(usuarioId, { libro_id, tipo_operacion = 'COMPRA', cantida
 
 async function updateItem(usuarioId, itemId, { cantidad }) {
   const qty = Number(cantidad);
-  if (!qty || qty < 1) {
-    throw new AppError('La cantidad debe ser mayor o igual a 1', 400);
+  if (!Number.isInteger(qty) || qty < 1 || qty > 50) {
+    throw new AppError('La cantidad debe ser un numero entero entre 1 y 50', 400);
   }
 
   const [rows] = await pool.query(

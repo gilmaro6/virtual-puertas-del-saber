@@ -1,4 +1,49 @@
 const orderService = require('../services/orderService');
+const paymentGatewayService = require('../services/paymentGatewayService');
+
+function getPaymentGatewayConfig(req, res) {
+  const config = paymentGatewayService.getGatewayConfig();
+  res.status(200).json({ status: 'ok', data: config });
+}
+
+async function createMercadoPagoCheckout(req, res, next) {
+  try {
+    const result = await orderService.createMercadoPagoCheckout(req.user.id, req.body, req.ip);
+    res.status(201).json({
+      status: 'ok',
+      message: 'Preferencia de pago generada en Mercado Pago Sandbox',
+      data: result
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function verifyMercadoPagoOrder(req, res, next) {
+  try {
+    const result = await orderService.verifyMercadoPagoOrder(
+      {
+        orderId: req.body?.order_id || null,
+        paymentId: req.body?.payment_id || null,
+        outcome: req.body?.outcome || null
+      },
+      req.user,
+      req.ip
+    );
+    res.status(200).json({ status: 'ok', data: result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function handleMercadoPagoWebhook(req, res, next) {
+  try {
+    const result = await orderService.processMercadoPagoWebhook(req.query, req.body, req.ip);
+    res.status(200).json({ status: 'ok', data: result });
+  } catch (error) {
+    next(error);
+  }
+}
 
 async function createOrder(req, res, next) {
   try {
@@ -162,7 +207,7 @@ async function saveReadingProgress(req, res, next) {
 
 async function logReaderSecurityEvent(req, res, next) {
   try {
-    await orderService.logReaderSecurityEvent(req.params.bookId, req.user.id, req.body.evento, req.ip);
+    await orderService.logReaderSecurityEvent(req.params.bookId, req.user, req.body?.evento, req.ip);
     res.status(200).json({ status: 'ok' });
   } catch (error) {
     next(error);
@@ -170,6 +215,10 @@ async function logReaderSecurityEvent(req, res, next) {
 }
 
 module.exports = {
+  getPaymentGatewayConfig,
+  createMercadoPagoCheckout,
+  verifyMercadoPagoOrder,
+  handleMercadoPagoWebhook,
   createOrder,
   getMyOrders,
   getMyRentals,

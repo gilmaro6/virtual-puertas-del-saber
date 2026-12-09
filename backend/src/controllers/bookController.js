@@ -20,7 +20,7 @@ async function listAdminBooks(req, res, next) {
 
 async function getBookById(req, res, next) {
   try {
-    const book = await bookService.getBookById(req.params.id);
+    const book = await bookService.getBookById(req.params.id, req.user || null);
     res.status(200).json({ status: 'ok', data: book });
   } catch (error) {
     next(error);
@@ -150,7 +150,7 @@ async function toggleFavorite(req, res, next) {
 
 async function createCategory(req, res, next) {
   try {
-    const category = await bookService.createCategory(req.body);
+    const category = await bookService.createCategory(req.body, req.user.id, req.ip);
     res.status(201).json({ status: 'ok', message: 'Categoria creada correctamente', data: category });
   } catch (error) {
     next(error);
@@ -177,7 +177,7 @@ async function deleteCategory(req, res, next) {
 
 async function createAuthor(req, res, next) {
   try {
-    const author = await bookService.createAuthor(req.body);
+    const author = await bookService.createAuthor(req.body, req.user.id, req.ip);
     res.status(201).json({ status: 'ok', message: 'Autor creado correctamente', data: author });
   } catch (error) {
     next(error);
@@ -204,7 +204,7 @@ async function deleteAuthor(req, res, next) {
 
 async function createPublisher(req, res, next) {
   try {
-    const publisher = await bookService.createPublisher(req.body);
+    const publisher = await bookService.createPublisher(req.body, req.user.id, req.ip);
     res.status(201).json({ status: 'ok', message: 'Editorial creada correctamente', data: publisher });
   } catch (error) {
     next(error);
@@ -231,7 +231,7 @@ async function deletePublisher(req, res, next) {
 
 async function createFormat(req, res, next) {
   try {
-    const format = await bookService.createFormat(req.body);
+    const format = await bookService.createFormat(req.body, req.user.id, req.ip);
     res.status(201).json({ status: 'ok', message: 'Formato creado correctamente', data: format });
   } catch (error) {
     next(error);

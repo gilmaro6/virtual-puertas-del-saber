@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS usuarios (
   email_verificado TINYINT(1) NOT NULL DEFAULT 0,
   estado ENUM('ACTIVO', 'INACTIVO', 'BLOQUEADO') NOT NULL DEFAULT 'ACTIVO',
   intentos_fallidos INT NOT NULL DEFAULT 0,
+  token_version INT NOT NULL DEFAULT 1,
   ultimo_acceso TIMESTAMP NULL DEFAULT NULL,
   creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   actualizado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -176,6 +177,7 @@ CREATE TABLE IF NOT EXISTS proveedores (
   creado_por CHAR(36) NULL,
   creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
+  CONSTRAINT chk_prov_participacion CHECK (porcentaje_participacion >= 0 AND porcentaje_participacion <= 100),
   UNIQUE KEY uk_proveedores_nit (nit_documento),
   UNIQUE KEY uk_proveedores_usuario (usuario_id),
   KEY idx_proveedores_tipo (tipo_proveedor),
@@ -222,6 +224,7 @@ CREATE TABLE IF NOT EXISTS libros (
   creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   actualizado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
+  CONSTRAINT chk_libros_valores CHECK (precio_venta >= 0 AND precio_alquiler >= 0 AND stock_fisico >= 0 AND dias_alquiler >= 1),
   UNIQUE KEY uk_libros_isbn (isbn),
   KEY idx_libros_titulo (titulo),
   KEY idx_libros_formato (formato_id),
@@ -356,18 +359,26 @@ CREATE TABLE IF NOT EXISTS cupones (
   valor DECIMAL(10, 2) NOT NULL,
   monto_minimo DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
   usos_maximos INT NULL,
+  usos_por_usuario INT NULL DEFAULT 1,
   usos_actuales INT NOT NULL DEFAULT 0,
   fecha_expiracion TIMESTAMP NULL DEFAULT NULL,
   activo TINYINT(1) NOT NULL DEFAULT 1,
   creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
-  UNIQUE KEY uk_cupones_codigo (codigo)
+  UNIQUE KEY uk_cupones_codigo (codigo),
+  CONSTRAINT chk_cupones_reglas CHECK (
+    valor > 0 AND monto_minimo >= 0 AND usos_actuales >= 0
+    AND (usos_maximos IS NULL OR usos_maximos >= 1)
+    AND (usos_por_usuario IS NULL OR usos_por_usuario >= 1)
+    AND (tipo != 'PORCENTAJE' OR valor <= 100)
+  )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS pedidos (
   id CHAR(36) NOT NULL,
   numero_orden VARCHAR(20) NOT NULL,
   usuario_id CHAR(36) NOT NULL,
+  cupon_id INT NULL,
   cupon_codigo VARCHAR(40) NULL,
   subtotal DECIMAL(10, 2) NOT NULL,
   descuento DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
@@ -382,10 +393,41 @@ CREATE TABLE IF NOT EXISTS pedidos (
   PRIMARY KEY (id),
   UNIQUE KEY uk_pedidos_numero_orden (numero_orden),
   KEY idx_pedidos_usuario (usuario_id),
+  KEY idx_pedidos_cupon (cupon_id),
   KEY idx_pedidos_estado (estado),
+  CONSTRAINT chk_pedidos_totales CHECK (subtotal >= 0 AND descuento >= 0 AND impuestos >= 0 AND total >= 0 AND descuento <= subtotal),
   CONSTRAINT fk_pedidos_usuario
     FOREIGN KEY (usuario_id) REFERENCES usuarios (id)
     ON DELETE RESTRICT
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_pedidos_cupon
+    FOREIGN KEY (cupon_id) REFERENCES cupones (id)
+    ON DELETE SET NULL
+    ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS cupon_usos (
+  id CHAR(36) NOT NULL,
+  cupon_id INT NOT NULL,
+  usuario_id CHAR(36) NOT NULL,
+  pedido_id CHAR(36) NOT NULL,
+  descuento_aplicado DECIMAL(10, 2) NOT NULL,
+  usado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_cupon_uso_pedido (pedido_id),
+  KEY idx_cupon_uso_usuario (cupon_id, usuario_id),
+  CONSTRAINT chk_cupon_uso_descuento CHECK (descuento_aplicado >= 0),
+  CONSTRAINT fk_cupon_uso_cupon
+    FOREIGN KEY (cupon_id) REFERENCES cupones (id)
+    ON DELETE RESTRICT
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_cupon_uso_usuario
+    FOREIGN KEY (usuario_id) REFERENCES usuarios (id)
+    ON DELETE RESTRICT
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_cupon_uso_pedido
+    FOREIGN KEY (pedido_id) REFERENCES pedidos (id)
+    ON DELETE CASCADE
     ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -442,7 +484,7 @@ CREATE TABLE IF NOT EXISTS prestamos_alquileres (
 CREATE TABLE IF NOT EXISTS pagos (
   id CHAR(36) NOT NULL,
   pedido_id CHAR(36) NOT NULL,
-  metodo_pago ENUM('TARJETA', 'PSE', 'TRANSFERENCIA', 'EFECTIVO') NOT NULL,
+  metodo_pago ENUM('MERCADOPAGO', 'TARJETA', 'PSE', 'TRANSFERENCIA', 'EFECTIVO') NOT NULL,
   referencia_transaccion VARCHAR(100) NOT NULL,
   monto DECIMAL(10, 2) NOT NULL,
   estado ENUM('PENDIENTE', 'APROBADO', 'RECHAZADO', 'REEMBOLSADO') NOT NULL DEFAULT 'PENDIENTE',
@@ -569,6 +611,7 @@ CREATE TABLE IF NOT EXISTS liquidaciones_proveedores (
   UNIQUE KEY uk_liquidaciones_consecutivo (consecutivo),
   UNIQUE KEY uk_liquidaciones_comprobante (numero_comprobante),
   KEY idx_liquidaciones_proveedor (proveedor_id),
+  CONSTRAINT chk_liquidacion_monto CHECK (monto_total > 0),
   CONSTRAINT fk_liquidaciones_proveedor
     FOREIGN KEY (proveedor_id) REFERENCES proveedores (id)
     ON DELETE RESTRICT
@@ -600,6 +643,11 @@ CREATE TABLE IF NOT EXISTS regalias_proveedor (
   KEY idx_regalias_proveedor_estado (proveedor_id, estado),
   KEY idx_regalias_libro (libro_id),
   KEY idx_regalias_pedido (pedido_id),
+  CONSTRAINT chk_regalia_valores CHECK (
+    cantidad >= 1 AND valor_bruto >= 0
+    AND porcentaje_proveedor >= 0 AND porcentaje_proveedor <= 100
+    AND monto_proveedor >= 0 AND comision_libreria >= 0
+  ),
   CONSTRAINT fk_regalias_proveedor
     FOREIGN KEY (proveedor_id) REFERENCES proveedores (id)
     ON DELETE RESTRICT
@@ -742,16 +790,17 @@ INSERT IGNORE INTO permisos (id, codigo, modulo, nombre, descripcion) VALUES
   (21, 'CATALOGO_APROBAR', 'Catalogo', 'Aprobar libros de proveedores', 'Revisar, aprobar o rechazar libros ingresados por proveedores'),
   (22, 'LIQUIDACIONES_GESTIONAR', 'Catalogo', 'Liquidar regalias a proveedores', 'Consultar saldos pendientes y registrar pagos a proveedores');
 
--- Permisos administrativos para ADMIN (sin permisos transaccionales de cliente ni de publicacion personal)
+-- Permisos administrativos para ADMIN (sin permisos transaccionales de cliente, publicacion personal ni creacion directa de libros)
 INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
 SELECT 1, id FROM permisos
-WHERE modulo NOT IN ('Cliente', 'Publicaciones');
+WHERE modulo NOT IN ('Cliente', 'Publicaciones')
+  AND codigo NOT IN ('CATALOGO_CREAR', 'CATALOGO_EDITAR');
 
--- Permisos para BIBLIOTECARIO
+-- Permisos para BIBLIOTECARIO (revision, aprobacion, parametrizacion, proveedores e inventario; solo PROVEEDOR registra libros)
 INSERT IGNORE INTO rol_permisos (rol_id, permiso_id)
 SELECT 2, id FROM permisos
 WHERE codigo IN (
-  'PANEL_ADMIN_ACCESO', 'DASHBOARD_VER', 'CATALOGO_CREAR', 'CATALOGO_EDITAR',
+  'PANEL_ADMIN_ACCESO', 'DASHBOARD_VER', 'CATALOGO_ELIMINAR',
   'PARAMETRIZACION_GESTIONAR', 'PROVEEDORES_GESTIONAR', 'CATALOGO_APROBAR', 'LIQUIDACIONES_GESTIONAR',
   'PEDIDOS_VER_TODOS', 'PEDIDOS_CAMBIAR_ESTADO', 'INVENTARIO_VER'
 );

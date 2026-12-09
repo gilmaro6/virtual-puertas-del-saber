@@ -6,15 +6,21 @@ const { pool } = require('../config/database');
 const AppError = require('../utils/appError');
 const { logAudit } = require('./auditService');
 const { getEffectivePermissions } = require('./roleService');
+const { getJwtSecret } = require('../middlewares/authMiddleware');
+const { logger } = require('../config/logger');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'clave_secreta_desarrollo';
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '24h';
 const MAX_FAILED_ATTEMPTS = 5;
 
 function generateAccessToken(user) {
   return jwt.sign(
-    { id: user.id, email: user.email, rol: user.rol },
-    JWT_SECRET,
+    {
+      id: user.id,
+      email: user.email,
+      rol: user.rol,
+      tokenVersion: Number(user.token_version) || 1
+    },
+    getJwtSecret(),
     { expiresIn: JWT_EXPIRES_IN }
   );
 }
@@ -28,7 +34,7 @@ function generateCaptcha() {
 
   const captchaToken = jwt.sign(
     { answer: String(answer), type: 'captcha' },
-    JWT_SECRET,
+    getJwtSecret(),
     { expiresIn: '5m' }
   );
 
@@ -42,7 +48,7 @@ function verifyCaptcha(captchaToken, captchaAnswer) {
 
   let decoded;
   try {
-    decoded = jwt.verify(captchaToken, JWT_SECRET);
+    decoded = jwt.verify(captchaToken, getJwtSecret());
   } catch {
     throw new AppError('La verificacion de seguridad expiro. Recarga el reto.', 400);
   }
@@ -134,7 +140,7 @@ async function login({ email, password, captchaToken, captchaAnswer }, ipOrigen)
   const normalizedEmail = email.trim().toLowerCase();
 
   const [rows] = await pool.query(
-    `SELECT id, nombre, apellido, email, password_hash, rol, estado, intentos_fallidos
+    `SELECT id, nombre, apellido, email, password_hash, rol, estado, intentos_fallidos, token_version
      FROM usuarios WHERE email = ?`,
     [normalizedEmail]
   );
@@ -192,7 +198,7 @@ async function login({ email, password, captchaToken, captchaAnswer }, ipOrigen)
     permisos
   };
 
-  const token = generateAccessToken(safeUser);
+  const token = generateAccessToken({ ...safeUser, token_version: user.token_version || 1 });
 
   await logAudit({
     usuarioId: user.id,
@@ -258,8 +264,11 @@ async function updateProfile(usuarioId, { nombre, apellido, telefono, passwordAc
   const updatedTelefono = telefono !== undefined ? (telefono ? telefono.trim() : null) : currentUser.telefono;
 
   await pool.query(
-    'UPDATE usuarios SET nombre = ?, apellido = ?, telefono = ?, password_hash = ? WHERE id = ?',
-    [updatedNombre, updatedApellido, updatedTelefono, newPasswordHash, usuarioId]
+    `UPDATE usuarios
+     SET nombre = ?, apellido = ?, telefono = ?, password_hash = ?,
+         token_version = CASE WHEN ? THEN token_version + 1 ELSE token_version END
+     WHERE id = ?`,
+    [updatedNombre, updatedApellido, updatedTelefono, newPasswordHash, passwordNueva ? 1 : 0, usuarioId]
   );
 
   await logAudit({
@@ -283,16 +292,23 @@ async function requestPasswordReset({ email, captchaToken, captchaAnswer }, ipOr
 
   const normalizedEmail = email.trim().toLowerCase();
   const [rows] = await pool.query('SELECT id, email, estado FROM usuarios WHERE email = ?', [normalizedEmail]);
-  if (rows.length === 0) {
-    throw new AppError('No encontramos una cuenta asociada a ese correo electronico', 404);
+  if (rows.length === 0 || rows[0].estado !== 'ACTIVO') {
+    await logAudit({
+      usuarioId: rows[0]?.id || null,
+      accion: 'SOLICITUD_RECUPERACION_IGNORADA',
+      entidad: 'tokens_sesion',
+      entidadId: rows[0]?.id || null,
+      detalle: { email: normalizedEmail },
+      ipOrigen
+    });
+    return {
+      expira_minutos: 15,
+      enviado: true
+    };
   }
 
   const user = rows[0];
-  if (user.estado === 'INACTIVO') {
-    throw new AppError('La cuenta se encuentra inactiva. Contacta al administrador.', 403);
-  }
-
-  const code = String(crypto.randomInt(100000, 999999));
+  const code = String(crypto.randomInt(100000, 1000000));
   const tokenHash = crypto.createHash('sha256').update(code).digest('hex');
 
   await pool.query(
@@ -306,6 +322,10 @@ async function requestPasswordReset({ email, captchaToken, captchaAnswer }, ipOr
     [uuidv4(), user.id, tokenHash, ipOrigen]
   );
 
+  if (process.env.NODE_ENV !== 'production') {
+    logger.info(`[OTP RECUPERACION LOCAL] Usuario: ${user.email} | Codigo: ${code} (expira en 15 min)`);
+  }
+
   await logAudit({
     usuarioId: user.id,
     accion: 'SOLICITAR_RECUPERACION_PASSWORD',
@@ -316,9 +336,8 @@ async function requestPasswordReset({ email, captchaToken, captchaAnswer }, ipOr
   });
 
   return {
-    email: user.email,
     expira_minutos: 15,
-    codigo_demo: code
+    enviado: true
   };
 }
 
@@ -354,7 +373,7 @@ async function resetPasswordWithCode({ email, codigo, nuevaContrasena }, ipOrige
   const passwordHash = await bcrypt.hash(nuevaContrasena, 10);
 
   await pool.query(
-    "UPDATE usuarios SET password_hash = ?, intentos_fallidos = 0, estado = 'ACTIVO' WHERE id = ?",
+    "UPDATE usuarios SET password_hash = ?, intentos_fallidos = 0, estado = 'ACTIVO', token_version = token_version + 1 WHERE id = ?",
     [passwordHash, user.id]
   );
   await pool.query('UPDATE tokens_sesion SET usado = 1 WHERE id = ?', [tokens[0].id]);
@@ -370,6 +389,7 @@ async function resetPasswordWithCode({ email, codigo, nuevaContrasena }, ipOrige
 }
 
 async function logout(usuarioId, ipOrigen) {
+  await pool.query('UPDATE usuarios SET token_version = token_version + 1 WHERE id = ?', [usuarioId]);
   await logAudit({
     usuarioId,
     accion: 'LOGOUT',

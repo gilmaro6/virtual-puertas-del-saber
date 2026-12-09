@@ -358,8 +358,38 @@ const openApiSpec = {
       post: {
         tags: ['Pedidos y Visor'],
         security: [{ BearerAuth: [] }],
-        summary: 'Confirmar pedido con pasarela simulada, cupon opcional y factura automatica',
+        summary: 'Confirmar pedido con pago directo o contraentrega, cupon opcional y factura automatica',
         responses: { 201: { description: 'Pedido y factura generados' } }
+      }
+    },
+    '/orders/payment-gateway/config': {
+      get: {
+        tags: ['Pedidos y Visor'],
+        summary: 'Consultar configuracion activa de pasarela Mercado Pago Sandbox',
+        responses: { 200: { description: 'Configuracion de pasarela' } }
+      }
+    },
+    '/orders/checkout/mercadopago': {
+      post: {
+        tags: ['Pedidos y Visor'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Crear orden pendiente y preferencia oficial en Mercado Pago Sandbox (Checkout Pro)',
+        responses: { 201: { description: 'Preferencia y sandbox_init_point generados' } }
+      }
+    },
+    '/orders/checkout/mercadopago/verify': {
+      post: {
+        tags: ['Pedidos y Visor'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Verificar transaccion en API de Mercado Pago y confirmar o cancelar pedido',
+        responses: { 200: { description: 'Estado real verificado con proveedor' } }
+      }
+    },
+    '/orders/webhooks/mercadopago': {
+      post: {
+        tags: ['Pedidos y Visor'],
+        summary: 'Webhook de notificaciones asincronas de Mercado Pago',
+        responses: { 200: { description: 'Notificacion procesada' } }
       }
     },
     '/orders/my': {
