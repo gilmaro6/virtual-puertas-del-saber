@@ -2,6 +2,18 @@ const { pool } = require('../config/database');
 const AppError = require('../utils/appError');
 const { logAudit } = require('./auditService');
 
+const ADMIN_FORBIDDEN_PERMS = new Set([
+  'CATALOGO_CREAR',
+  'CATALOGO_EDITAR',
+  'COMPRAR_LIBROS',
+  'ALQUILAR_LIBROS',
+  'LEER_LIBROS_DIGITALES',
+  'ESCRIBIR_RESENAS',
+  'PUBLICAR_LIBROS_PROPIOS'
+]);
+
+const LIBRARIAN_FORBIDDEN_PERMS = new Set(['CATALOGO_CREAR', 'CATALOGO_EDITAR']);
+
 async function getEffectivePermissions(usuarioId, rolNombre) {
   const [rolePerms] = await pool.query(
     `SELECT p.codigo
@@ -126,7 +138,23 @@ async function updateRolePermissions(rolId, permisosIds, adminId, ipOrigen) {
   }
 
   const role = roles[0];
-  let finalPerms = Array.isArray(permisosIds) ? permisosIds.map((p) => Number(p)).filter(Boolean) : [];
+  if (!Array.isArray(permisosIds)) {
+    throw new AppError('Debes enviar una lista valida de permisos (permisosIds)', 400);
+  }
+  let finalPerms = permisosIds.map((p) => Number(p)).filter(Boolean);
+
+  if (finalPerms.length > 0 && (role.nombre === 'ADMIN' || role.nombre === 'BIBLIOTECARIO')) {
+    const placeholders = finalPerms.map(() => '?').join(',');
+    const [permMeta] = await pool.query(`SELECT id, codigo FROM permisos WHERE id IN (${placeholders})`, finalPerms);
+    const forbiddenSet = role.nombre === 'ADMIN' ? ADMIN_FORBIDDEN_PERMS : LIBRARIAN_FORBIDDEN_PERMS;
+    const violated = permMeta.find((p) => forbiddenSet.has(p.codigo));
+    if (violated) {
+      throw new AppError(
+        `Politica de segregacion (SEG-09): el rol ${role.nombre} no puede recibir el permiso ${violated.codigo}`,
+        400
+      );
+    }
+  }
 
   if (role.nombre === 'ADMIN') {
     const [critical] = await pool.query(
@@ -244,9 +272,45 @@ async function getUserPermissionsDetail(usuarioId) {
 }
 
 async function updateUserPermissions(usuarioId, overrides, adminId, ipOrigen) {
-  const [users] = await pool.query('SELECT id, email FROM usuarios WHERE id = ?', [usuarioId]);
+  const [users] = await pool.query('SELECT id, email, rol FROM usuarios WHERE id = ?', [usuarioId]);
   if (users.length === 0) {
     throw new AppError('Usuario no encontrado', 404);
+  }
+
+  const targetUser = users[0];
+  if (Array.isArray(overrides) && overrides.length > 0) {
+    const requestedIds = overrides.map((it) => Number(it.permiso_id)).filter(Boolean);
+    if (requestedIds.length > 0) {
+      const placeholders = requestedIds.map(() => '?').join(',');
+      const [permMeta] = await pool.query(`SELECT id, codigo FROM permisos WHERE id IN (${placeholders})`, requestedIds);
+      const codeById = new Map(permMeta.map((p) => [Number(p.id), p.codigo]));
+
+      for (const item of overrides) {
+        const code = codeById.get(Number(item.permiso_id));
+        if (!code) continue;
+        if (item.estado === 'CONCEDIDO') {
+          if (targetUser.rol === 'ADMIN' && ADMIN_FORBIDDEN_PERMS.has(code)) {
+            throw new AppError(
+              `Politica de segregacion (SEG-09): no se puede conceder ${code} a un usuario con rol ADMIN`,
+              400
+            );
+          }
+          if (targetUser.rol === 'BIBLIOTECARIO' && LIBRARIAN_FORBIDDEN_PERMS.has(code)) {
+            throw new AppError(
+              `Politica de segregacion (SEG-09): no se puede conceder ${code} a un usuario con rol BIBLIOTECARIO`,
+              400
+            );
+          }
+        }
+        if (
+          item.estado === 'REVOCADO' &&
+          usuarioId === adminId &&
+          ['PANEL_ADMIN_ACCESO', 'ROLES_PERMISOS_GESTIONAR'].includes(code)
+        ) {
+          throw new AppError('No puedes revocar tus propios permisos criticos de administracion', 400);
+        }
+      }
+    }
   }
 
   const connection = await pool.getConnection();
@@ -265,6 +329,8 @@ async function updateUserPermissions(usuarioId, overrides, adminId, ipOrigen) {
         }
       }
     }
+
+    await connection.query('UPDATE usuarios SET token_version = token_version + 1 WHERE id = ?', [usuarioId]);
     await connection.commit();
   } catch (error) {
     await connection.rollback();

@@ -1,6 +1,6 @@
 # Evidencias Técnicas – Plan de Mejoramiento SENA (`VIRTUAL_PUERTAS_DEL_SABER`)
 
-Documento técnico consolidado de implementación, controles de seguridad, integridad relacional, integración de pasarela de pagos en Sandbox, pruebas de autorización y protección de datos personales para la nueva sustentación de **Librería Virtual Danzara**.
+Documento técnico consolidado de controles de seguridad, integridad relacional, integración oficial de pagos con Mercado Pago Colombia, pruebas automatizadas de autorización y minimización de datos personales para la sustentación final de **Librería Virtual Danzara** (Tecnólogo ADSO – SENA).
 
 ---
 
@@ -10,14 +10,16 @@ Documento técnico consolidado de implementación, controles de seguridad, integ
 - **Hash de contraseñas:** `bcryptjs` con factor de costo `10`.
 - **Anti-bot en autenticación:** CAPTCHA matemático firmado con JWT (`POST /api/auth/login`, `POST /api/auth/register`, `POST /api/auth/forgot-password`).
 - **Bloqueo por fuerza bruta:** bloqueo automático de cuenta tras 5 intentos fallidos consecutivos (`intentos_fallidos` + `estado = 'BLOQUEADO'`).
-- **Revocación real de sesiones (`token_version`):** columna `usuarios.token_version` validada en `verifyToken` ([authMiddleware.js](file:///c:/xampp/htdocs/VIRTUAL_PUERTAS_DEL_SABER/backend/src/middlewares/authMiddleware.js)). Al cerrar sesión (`POST /api/auth/logout`), cambiar contraseña, restablecer clave o modificar rol/estado de un usuario, se incrementa `token_version` y cualquier JWT anterior queda rechazado con `401 Unauthorized`.
+- **Revocación real de sesiones (`token_version`):** columna `usuarios.token_version` validada en `verifyToken` ([authMiddleware.js](../backend/src/middlewares/authMiddleware.js)). Al cerrar sesión (`POST /api/auth/logout`), cambiar contraseña, restablecer clave, modificar rol/estado o actualizar permisos individuales de un usuario, se incrementa `token_version` y cualquier JWT anterior es rechazado con `401 Unauthorized`.
 - **Recuperación de contraseña sin fuga de OTP:** `POST /api/auth/forgot-password` genera código numérico aleatorio de 6 dígitos con `crypto.randomInt`, almacena su hash SHA-256 con vigencia de 15 minutos en `tokens_sesion`, **nunca** devuelve el código en la respuesta JSON HTTP y responde de forma uniforme para evitar enumeración de correos.
 
-### 1.2 Regla de publicación exclusiva por proveedor (`SEG-09`)
-- **Principio aplicado:** únicamente el rol **`PROVEEDOR`** (permiso `PUBLICAR_LIBROS_PROPIOS`) puede registrar y modificar la información de los libros mediante `/api/books/my-publications`, incluyendo la creación directa de **categorías, autores, editoriales y formatos** necesarios al momento de registrar una obra (`POST /api/books/categories`, `/authors`, `/publishers`, `/formats`).
-- Toda obra registrada entra automáticamente vinculada al registro del proveedor (`proveedor_id`, `publicado_por`, `documento_ingreso: AUTOPUB-XXXXXX`) y queda publicada de forma directa e inmediata en el catálogo (`estado_aprobacion = 'APROBADO'`) sin requerir confirmación previa del administrador.
-- Los roles **`ADMIN`** y **`BIBLIOTECARIO`** tienen revocados los permisos `CATALOGO_CREAR` y `CATALOGO_EDITAR` en BD ([init.sql](file:///c:/xampp/htdocs/VIRTUAL_PUERTAS_DEL_SABER/backend/database/init.sql) y [schemaUpgrade.js](file:///c:/xampp/htdocs/VIRTUAL_PUERTAS_DEL_SABER/backend/src/config/schemaUpgrade.js)); su función es exclusivamente de **moderación posterior** (`CATALOGO_APROBAR`, `CATALOGO_ELIMINAR`), **gestión/edición maestra de parametrización** (`PUT/DELETE` con `PARAMETRIZACION_GESTIONAR`), **control de inventario** (`INVENTARIO_VER`) y **liquidación de regalías** (`LIQUIDACIONES_GESTIONAR`).
-- El `PROVEEDOR` **no** puede editar ni eliminar parámetros existentes (`PUT`/`DELETE` restringidos a `PARAMETRIZACION_GESTIONAR`), garantizando la integridad referencial del resto del catálogo.
+### 1.2 Regla de publicación exclusiva y gestión operativa del proveedor (`SEG-09`)
+- **Publicación exclusiva por proveedor:** únicamente el rol **`PROVEEDOR`** (permiso `PUBLICAR_LIBROS_PROPIOS`) puede registrar y editar la información de sus libros mediante `/api/books/my-publications`, incluyendo la creación de **categorías, autores, editoriales y formatos** necesarios al publicar (`POST /api/books/categories`, `/authors`, `/publishers`, `/formats`).
+- **Portal de Proveedor integrado:** interfaz operativa sobre la página principal con 4 módulos: *Mis Obras y Publicar*, *Pedidos Recibidos* (`GET /api/orders/provider/my` y `PATCH /api/orders/provider/:id/status`), *Trazabilidad de Obras* y *Mis Ganancias y Pagos*.
+- **Blindaje de segregación en código y BD:**
+  - Los roles **`ADMIN`** y **`BIBLIOTECARIO`** tienen revocados `CATALOGO_CREAR` y `CATALOGO_EDITAR` en [init.sql](../backend/database/init.sql) y [schemaUpgrade.js](../backend/src/config/schemaUpgrade.js).
+  - Además, [roleService.js](../backend/src/services/roleService.js) bloquea con `400 Bad Request` cualquier intento de reasignar `CATALOGO_CREAR`, `CATALOGO_EDITAR` o permisos de `Cliente`/`Publicaciones` al rol `ADMIN` (y `CATALOGO_CREAR`/`CATALOGO_EDITAR` a `BIBLIOTECARIO`), tanto a nivel de rol (`PUT /api/roles/:id/permissions`) como de usuario individual (`PUT /api/users/:id/permissions`).
+  - El `PROVEEDOR` **no** puede editar ni eliminar parametrización existente (`PUT`/`DELETE` restringidos a `PARAMETRIZACION_GESTIONAR`), ni aprobar obras mediante `/approval`, ni gestionar pedidos de libros de otro proveedor (`403 Forbidden`).
 
 ### 1.3 Matriz de Roles y Permisos Efectivos (`SEG-04`)
 
@@ -25,83 +27,87 @@ Documento técnico consolidado de implementación, controles de seguridad, integ
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | Catálogo público aprobado | `GET /api/books` | ✅ 200 | ✅ 200 | ✅ 200 | ✅ 200 | ✅ 200 | ✅ 200 |
 | Detalle obra oculta / descontinuada | `GET /api/books/:id` | ❌ 404 | ❌ 404 | ✅ dueño / ❌ 404 otros | ❌ 404 | ✅ 200 | ✅ 200 |
-| Publicar / editar libro propio | `POST/PUT /api/books/my-publications` | ❌ 401 | ❌ 403 | ✅ 201/200 (directo `APROBADO`, solo propios) | ❌ 403 | ❌ 403 | ❌ 403 |
+| Publicar / editar libro propio | `POST/PUT /api/books/my-publications` | ❌ 401 | ❌ 403 | ✅ 201/200 (solo propios) | ❌ 403 | ❌ 403 | ❌ 403 |
 | Crear categorías, autores, editoriales, formatos | `POST /api/books/categories\|authors\|publishers\|formats` | ❌ 401 | ❌ 403 | ✅ 201 | ❌ 403 | ✅ 201 | ✅ 201 |
 | Editar / eliminar parametrización existente | `PUT/DELETE /api/books/categories\|authors\|publishers\|formats/:id` | ❌ 401 | ❌ 403 | ❌ 403 | ❌ 403 | ✅ 200 | ✅ 200 |
 | Crear libro directo sin flujo proveedor | `POST /api/books` | ❌ 401 | ❌ 403 | ❌ 403 | ❌ 403 | ❌ 403 | ❌ 403 |
-| Aprobar / rechazar libro | `PATCH /api/books/:id/approval` | ❌ 401 | ❌ 403 | ❌ 403 | ❌ 403 | ✅ 200 | ✅ 200 |
-| Carrito, cupones y pedidos/pagos | `/api/cart`, `/api/coupons/validate`, `POST /api/orders*` | ❌ 401 | ✅ 200/201 | ❌ 403 | ❌ 403 | ❌ 403 | ❌ 403 |
-| Ver pedidos/alquileres propios | `GET /api/orders/my`, `GET /api/orders/:id/invoice` | ❌ 401 | ✅ (solo propios) | ❌ 403 | ❌ 403 | ❌ 403 | ❌ 403 (`PEDIDOS_VER_TODOS` usa `/orders` y `/:id`) |
-| Trazabilidad y regalías propias | `GET /api/royalties/my`, `/publications/:id/traceability` | ❌ 401 | ❌ 403 | ✅ (solo propios) | ❌ 403 | ❌ 403 (solo trazabilidad) | ❌ 403 (solo trazabilidad) |
+| Aprobar / rechazar / moderar libro | `PATCH /api/books/:id/approval` | ❌ 401 | ❌ 403 | ❌ 403 | ❌ 403 | ✅ 200 | ✅ 200 |
+| Carrito, cupones y checkout Mercado Pago | `/api/cart`, `/api/coupons/validate`, `POST /api/orders/checkout/mercadopago` | ❌ 401 | ✅ 200/201 | ❌ 403 | ❌ 403 | ❌ 403 | ❌ 403 |
+| Pedidos recibidos y despacho del proveedor | `GET /api/orders/provider/my`, `PATCH /api/orders/provider/:id/status` | ❌ 401 | ❌ 403 | ✅ (solo propios, progresión estricta) | ❌ 403 | ❌ 403 | ❌ 403 |
+| Biblioteca Digital y Visor Seguro | `GET /api/orders/library/my`, `GET /api/orders/reader/:bookId` | ❌ 401 | ✅ (solo `DIGITAL` pagado o alquiler vigente) | ✅ (solo obras propias) | ❌ 403 | ✅ (moderación) | ✅ (moderación) |
+| Trazabilidad, regalías y propuesta de % propio | `GET /api/royalties/my`, `POST /api/royalties/my/percentage-proposal` | ❌ 401 | ❌ 403 | ✅ (solo propios; no modifica % vigente) | ❌ 403 | ❌ 403 (solo trazabilidad) | ❌ 403 (solo trazabilidad) |
+| Aprobar / rechazar propuesta de % de proveedor | `PATCH /api/royalties/admin/suppliers/:id/percentage-decision` | ❌ 401 | ❌ 403 | ❌ 403 | ❌ 403 | ✅ 200 | ✅ 200 |
 | Liquidar pagos a proveedores | `POST /api/royalties/admin/settlements` | ❌ 401 | ❌ 403 | ❌ 403 | ❌ 403 | ✅ 201 | ✅ 201 |
 | Gestión de usuarios | `GET/PUT /api/users` | ❌ 401 | ❌ 403 | ❌ 403 | ✅ 200 | ❌ 403 (proyección mínima si gestiona proveedores) | ✅ 200 |
-| Roles, permisos y auditoría | `/api/roles*`, `/api/orders/history/audit` | ❌ 401 | ❌ 403 | ❌ 403 | ❌ 403 | ❌ 403 | ✅ 200 |
+| Roles, permisos y auditoría | `/api/roles*`, `/api/orders/history/audit` | ❌ 401 | ❌ 403 | ❌ 403 | ❌ 403 | ❌ 403 | ✅ 200 (con bloqueo `SEG-09`) |
 
 ---
 
-## 2. Cupones, Comisión, Ganancia del Proveedor e Integridad (`API-02`, `DAT-01`, `DAT-02`)
+## 2. Reglas de Negocio, Cupones, Comisión, Ganancia e Integridad (`API-02`, `DAT-01`, `DAT-02`)
 
-### 2.1 Reglas de negocio y cálculos en servidor (`API-02`)
-1. **Cero confianza en el cliente:** `validateOrderPayload` ([validators.js](file:///c:/xampp/htdocs/VIRTUAL_PUERTAS_DEL_SABER/backend/src/middlewares/validators.js)) rechaza con HTTP `400` cualquier petición que envíe `subtotal`, `descuento`, `impuestos`, `total`, `precio_unitario`, `porcentaje_proveedor`, `monto_proveedor` o `comision_libreria`. Todo se calcula en transacción SQL usando precios y porcentajes vigentes en BD.
-2. **Precios obligatorios:** los libros en modalidad `VENTA` o `VENTA_ALQUILER` exigen `precio_venta > 0`; `ALQUILER` o `VENTA_ALQUILER` exigen `precio_alquiler > 0`; únicamente `COMPARTIDO` opera en `$0`.
-3. **Reglas de cupones ([couponService.js](file:///c:/xampp/htdocs/VIRTUAL_PUERTAS_DEL_SABER/backend/src/services/couponService.js)):**
+### 2.1 Tres modalidades diferenciadas y cálculos exclusivamente en servidor (`API-02`)
+1. **Cero confianza en el cliente:** `validateOrderPayload` ([validators.js](../backend/src/middlewares/validators.js)) rechaza con HTTP `400` cualquier petición que envíe métodos de pago no autorizados o campos calculados (`subtotal`, `descuento`, `impuestos`, `total`, `precio_unitario`, `porcentaje_proveedor`, `monto_proveedor`, `comision_libreria`, `formato_elegido`, `dias_alquiler_elegidos`).
+2. **Diferenciación estricta entre modalidades ([cartService.js](../backend/src/services/cartService.js), [orderService.js](../backend/src/services/orderService.js)):**
+   - **Alquiler por días (`ALQUILER`):** el proveedor parametriza la tarifa diaria (`precio_alquiler`) y el máximo de días (`dias_alquiler`, `1..365`). El cliente elige la duración (`dias_alquiler_elegidos`) y el backend calcula automáticamente `precio_unitario = tarifa_diaria × dias_alquiler_elegidos`, creando el acceso temporal en `prestamos_alquileres` con fecha exacta de vencimiento.
+   - **Compra Digital (`COMPRA` + `DIGITAL`):** sin límite de días (propiedad permanente de lectura exclusiva en plataforma), no descuenta `stock_fisico`, no exige dirección de envío y habilita al instante **Mi Biblioteca Digital** y el **Visor Seguro**.
+   - **Compra Física (`COMPRA` + `FISICO`):** valida y descuenta `stock_fisico`, exige dirección y ciudad de envío, **no** habilita lectura en el visor digital (`403`) y queda en estado `PAGADO` para gestión logística del proveedor (`PAGADO → EN_PREPARACION → ENVIADO → ENTREGADO`, sin retrocesos).
+3. **Reglas de cupones ([couponService.js](../backend/src/services/couponService.js)):**
    - Tipos válidos: `PORCENTAJE` (`0 < valor <= 100`) y `MONTO_FIJO` (`valor > 0`, acotado al subtotal).
-   - Validación tanto en creación (`POST /api/coupons`) como en actualización (`PUT /api/coupons/:id`).
-   - Restricciones verificadas en transacción (`FOR UPDATE`): estado `activo`, `fecha_expiracion`, `monto_minimo`, tope global `usos_actuales < usos_maximos` (actualización atómica condicional) y tope individual por cliente `usos_por_usuario` mediante la tabla `cupon_usos`.
-   - Al cancelar o rechazar un pedido pendiente se libera `cupon_usos` y se revierte `usos_actuales`.
-4. **Distribución exacta entre proveedor y librería ([royaltyService.js](file:///c:/xampp/htdocs/VIRTUAL_PUERTAS_DEL_SABER/backend/src/services/royaltyService.js)):**
-   - Base neta prorrateada: cuando un pedido incluye descuento por cupón, el ingreso neto efectivo (`order.total = subtotal - descuento`) se distribuye proporcionalmente entre los ítems del pedido mediante `calculateOrderRoyaltyAllocations`, ajustando cualquier residuo de redondeo en el último ítem para garantizar exactitud (`SUM(valor_bruto) === order.total`).
+   - Verificación atómica en transacción (`FOR UPDATE`): estado `activo`, `fecha_expiracion`, `monto_minimo`, tope global `usos_actuales < usos_maximos` y tope individual `usos_por_usuario` en `cupon_usos`. Al cancelar o rechazar un pago pendiente se libera el cupón.
+4. **Distribución exacta entre ganancia del proveedor y comisión de la librería ([royaltyService.js](../backend/src/services/royaltyService.js)):**
+   - Base neta prorrateada: cuando aplica un cupón de descuento, el total neto real (`order.total = subtotal - descuento`) se prorratea entre los ítems del pedido mediante `calculateOrderRoyaltyAllocations`, ajustando el residuo de redondeo en el último ítem (`SUM(valor_bruto) === order.total`).
    - Reparto por línea (`calculateRoyaltySplit`):
      - `monto_proveedor = round2(valor_bruto * (porcentaje_participacion / 100))`
      - `comision_libreria = round2(valor_bruto - monto_proveedor)`
      - Invariante garantizada: `monto_proveedor + comision_libreria === valor_bruto`.
-   - Si un pedido ya tiene regalías en estado `LIQUIDADA`, `cancelOrderRoyalties` impide la cancelación automática con HTTP `409 Conflict` para proteger la integridad contable.
+   - **Separación auditable entre porcentaje propuesto y porcentaje aceptado:** el proveedor puede enviar una propuesta (`porcentaje_propuesto` entre `1%` y `95%` + `motivo_propuesta`) mediante `POST /api/royalties/my/percentage-proposal`, quedando en estado `PENDIENTE` sin alterar `porcentaje_participacion`. Todas las ventas y alquileres se calculan exclusivamente con el porcentaje **aceptado vigente** (`porcentaje_participacion`), que solo cambia cuando un administrador o bibliotecario con `PROVEEDORES_GESTIONAR` aprueba la propuesta (o fija un contraporcentaje acordado) vía `PATCH /api/royalties/admin/suppliers/:id/percentage-decision`, dejando observación y registro en `auditoria_acciones`.
+   - Protección contable: si un pedido ya tiene regalías en estado `LIQUIDADA`, `cancelOrderRoyalties` bloquea su cancelación con `409 Conflict`.
 
 ### 2.2 Restricciones relacionales y de dominio en MySQL (`DAT-01`, `DAT-02`)
-- **Llaves foráneas verificadas** en [init.sql](file:///c:/xampp/htdocs/VIRTUAL_PUERTAS_DEL_SABER/backend/database/init.sql) y [schemaUpgrade.js](file:///c:/xampp/htdocs/VIRTUAL_PUERTAS_DEL_SABER/backend/src/config/schemaUpgrade.js):
-  - `libros.proveedor_id -> proveedores.id` (`ON DELETE RESTRICT`)
-  - `cupon_usos -> cupones.id`, `usuarios.id`, `pedidos.id`
-  - `pedidos.cupon_id -> cupones.id` (`ON DELETE SET NULL`)
-  - `liquidaciones_proveedores -> proveedores.id` (`ON DELETE RESTRICT`), `usuarios.id`
-  - `regalias_proveedor -> proveedores.id`, `libros.id`, `pedidos.id`, `detalle_pedidos.id`, `liquidaciones_proveedores.id`
-- **Restricciones `CHECK`:** precios/stocks no negativos, porcentajes entre `0` y `100`, cupones válidos (`chk_cupones_reglas`), totales coherentes (`descuento <= subtotal`, `chk_pedidos_totales`) y liquidaciones positivas (`monto_total > 0`).
+- **Llaves foráneas y unicidad** en [init.sql](../backend/database/init.sql) y [schemaUpgrade.js](../backend/src/config/schemaUpgrade.js):
+  - `carrito_items`: `UNIQUE KEY uk_carrito_usuario_libro_tipo_fmt (usuario_id, libro_id, tipo_operacion, formato_elegido)` + `CHECK (dias_alquiler_elegidos IS NULL OR dias_alquiler_elegidos >= 1)`.
+  - `detalle_pedidos`: columnas `formato_elegido`, `dias_alquiler_elegidos` + `CHECK (dias_alquiler_elegidos IS NULL OR dias_alquiler_elegidos >= 1)`.
+  - `libros.proveedor_id -> proveedores.id` (`ON DELETE RESTRICT`), `cupon_usos -> cupones/usuarios/pedidos`, `liquidaciones_proveedores -> proveedores/usuarios`, `regalias_proveedor -> proveedores/libros/pedidos/detalle_pedidos/liquidaciones_proveedores`.
+- **Restricciones `CHECK`:** precios/stocks no negativos, porcentajes vigentes `0..100` y propuestos `1..95` (`chk_prov_pct_propuesto`), cupones válidos (`chk_cupones_reglas`), totales coherentes (`descuento <= subtotal`, `chk_pedidos_totales`) y liquidaciones positivas (`monto_total > 0`).
 
 ---
 
-## 3. Integración de Pagos en Entorno Sandbox Real (`PROD-01`, `TST-03`)
+## 3. Integración Funcional de Pagos con Mercado Pago (`PROD-01`, `TST-03`)
 
-- **Proveedor integrado:** **Mercado Pago Colombia Sandbox (Checkout Pro · COP)**.
-- **Arquitectura real implementada ([paymentGatewayService.js](file:///c:/xampp/htdocs/VIRTUAL_PUERTAS_DEL_SABER/backend/src/services/paymentGatewayService.js), [orderService.js](file:///c:/xampp/htdocs/VIRTUAL_PUERTAS_DEL_SABER/backend/src/services/orderService.js)):**
-  1. `POST /api/orders/checkout/mercadopago`: valida carrito y cupón, crea orden `PENDIENTE` en MySQL (sin entregar acceso ni causar regalías aún), llama por HTTPS a `POST https://api.mercadopago.com/checkout/preferences` enviando monto exacto en `COP`, `external_reference` y `back_urls`, y redirige al usuario a `sandbox_init_point`.
-  2. `POST /api/orders/checkout/mercadopago/verify` (y webhook `POST /api/orders/webhooks/mercadopago`): consulta directamente `GET https://api.mercadopago.com/v1/payments/{id}` contra la API oficial de Mercado Pago, verifica coincidencia de `external_reference`, moneda `COP` y monto total:
-     - **Caso exitoso (`approved`):** registra `MP-{id}`, pasa pago a `APROBADO` y pedido a `PAGADO`, descuenta stock, genera factura `FV-XXXX`, activa lectura/alquiler y registra regalías en `regalias_proveedor`.
-     - **Caso fallido (`rejected` / `cancelled`):** registra pago `RECHAZADO` con el `status_detail` devuelto por Mercado Pago (ej. `cc_rejected_insufficient_amount`), pasa pedido a `CANCELADO`, libera el cupón y **no** entrega libros, **no** descuenta inventario definitivo ni genera regalías; mantiene el carrito intacto para reintento.
+- **Pasarela única oficial:** **Mercado Pago Colombia (Checkout Pro · COP)**. Se eliminaron todos los formularios simulados (Tarjeta local, PSE simulado, Transferencia simulada, Contraentrega y `pasarela-banco.html`) y se bloqueó en backend cualquier pago con saldo `> $0` por fuera de `/api/orders/checkout/mercadopago`.
+- **Flujo técnico ([paymentGatewayService.js](../backend/src/services/paymentGatewayService.js), [orderService.js](../backend/src/services/orderService.js)):**
+  1. `POST /api/orders/checkout/mercadopago`: valida carrito, formato, días y cupón en transacción, crea orden `PENDIENTE` (sin entregar acceso ni causar regalías), crea preferencia real contra `POST https://api.mercadopago.com/checkout/preferences` y retorna `checkout_url`.
+  2. `POST /api/orders/checkout/mercadopago/verify` y webhook `POST /api/orders/webhooks/mercadopago`: verifican el estado real directamente contra `GET /v1/payments/{id}` o `GET /v1/payments/search?external_reference={numero_orden}`, validando coincidencia de referencia, moneda `COP` y monto exacto:
+     - **Resultado exitoso (`approved`):** registra `MP-{id}`, marca pago `APROBADO`, descuenta stock solo en ítems `FISICO`, genera factura secuencial `FV-XXXX`, habilita lectura digital solo en ítems `DIGITAL`, registra alquiler por los días exactos elegidos y causa regalías.
+     - **Resultado fallido (`rejected` / `cancelled`):** registra `RECHAZADO` con el `status_detail` real de Mercado Pago, marca orden `CANCELADO`, libera el cupón, **no** descuenta inventario, **no** otorga acceso al visor y **no** genera regalías.
 
 ---
 
-## 4. Pruebas Automatizadas (`TST-06`)
+## 4. Pruebas Automatizadas de Autenticación, Autorización y Negocio (`TST-06`)
 
-1. **Suite unitaria y de rutas HTTP Express ([api.test.js](file:///c:/xampp/htdocs/VIRTUAL_PUERTAS_DEL_SABER/backend/tests/api.test.js)):**
-   - Ejecución: `docker exec VIRTUAL_PUERTAS_DEL_SABER_backend npm test`
-   - Cubre matriz RBAC (`requirePermission`, `optionalVerifyToken`), bloqueo anti-tampering de precios/totales (`validateOrderPayload`), validaciones de cupones y documentos, cálculo y reconciliación de regalías, e integración Mercado Pago Sandbox (preferencia, pago aprobado y pago rechazado).
-2. **Suite E2E contra MySQL y API real ([e2e_sena_verification.js](file:///c:/xampp/htdocs/VIRTUAL_PUERTAS_DEL_SABER/backend/tests/e2e_sena_verification.js)):**
-   - Ejecución: `docker exec VIRTUAL_PUERTAS_DEL_SABER_backend node tests/e2e_sena_verification.js`
-   - Prueba en vivo creación real de usuarios por rol (`ADMIN`, `PROVEEDOR`, `CLIENTE`), denegación `403` por acceso directo a endpoints, aislamiento entre proveedores, `forgot-password` sin OTP expuesto, invalidación de JWT tras `logout` (`401`), bloqueo de manipulación de `total` (`400`) y creación/cancelación de preferencia en Mercado Pago Sandbox.
+1. **Suite unitaria y HTTP Express ([api.test.js](../backend/tests/api.test.js)):**
+   - Ejecución: `npm test` (en `backend/`) -> **23/23 pruebas aprobadas**.
+   - Cubre matriz RBAC (`requirePermission`, `optionalVerifyToken`, `requireRole`), bloqueo de métodos simulados (`TARJETA`, `PSE`, `TRANSFERENCIA`, `EFECTIVO`) y anti-tampering en `validateOrderPayload`, `resolveChosenFormat`, `resolveRentalDays`, `calculateRentalTotal`, validaciones de cupones/documentos, prorrateo exacto de regalías y servicio Mercado Pago (creación de preferencia, búsqueda por referencia, pago aprobado y pago rechazado).
+2. **Suite E2E contra MySQL y API real de Mercado Pago ([e2e_sena_verification.js](../backend/tests/e2e_sena_verification.js)):**
+   - Ejecución: `node -r dotenv/config tests/e2e_sena_verification.js` -> **`E2E_SENA_VERIFICATION_OK`**.
+   - Valida por acceso directo HTTP:
+     - `forgot-password` sin fuga de OTP y revocación inmediata de JWT tras `logout` (`401`).
+     - Regla `SEG-09`: `ADMIN` y `CLIENTE` reciben `403` al intentar registrar libros; `ADMIN` recibe `400` al intentar reasignarse `CATALOGO_CREAR` vía `/api/roles/1/permissions`; `PROVEEDOR` publica obras y crea parametrización pero recibe `403` al intentar borrar parámetros o editar libros/pedidos de otro proveedor.
+     - Bloqueo de `POST /api/orders` simulado (`400`) y manipulación de `total` (`400`).
+     - Alquiler por días (`tarifa × días`), bloqueo del visor (`403`) antes de pago aprobado, minimización de PII del proveedor (`SEG-11`) y creación/cancelación real de preferencia en Mercado Pago.
 
 ---
 
 ## 5. Tratamiento y Minimización de Datos Personales (`SEG-11`)
 
-- **Aplicabilidad:** **Aplica**, porque la plataforma registra y trata datos personales en el contexto colombiano (**Ley 1581 de 2012**) para autenticación, facturación comercial, entrega de libros físicos y pago a proveedores.
-
-### 5.1 Inventario de datos personales y controles
+- **Aplicabilidad:** **Aplica**, conforme a la **Ley 1581 de 2012 (Colombia)**, dado que la plataforma trata datos personales para autenticación, facturación comercial `FV-XXXX`, logística de envíos físicos y liquidación de regalías a proveedores.
 
 | Tabla / Campo | Finalidad estricta | Control de acceso y minimización |
 | :--- | :--- | :--- |
-| `usuarios.nombre`, `apellido`, `email` | Autenticación, facturación `FV-XXXX`, marca de agua en Visor Seguro y notificaciones | Exposición completa solo al titular (`GET /api/auth/profile`) y soporte/admin (`USUARIOS_VER`). En listados para vincular proveedores sin `USUARIOS_VER` se omite `email` y PII. En trazabilidad del proveedor los lectores se enmascaran (`Ju*** M.`). |
-| `usuarios.telefono`, `documento_identidad` | Facturación comercial y contacto en envíos/alquileres físicos | Solo titular, factura del propietario y `USUARIOS_VER`. No se retorna a clientes, público ni proveedores. |
-| `usuarios.password_hash` | Autenticación segura | Hash irreversible `bcryptjs`; nunca se proyecta ni retorna en ninguna respuesta API. |
-| `pedidos.direccion_envio`, `ciudad` | Exclusivamente logística de entrega de libros físicos | En pedidos solo digitales se omite la captura obligatoria (`Entrega digital en plataforma`). Acceso limitado al dueño y `PEDIDOS_VER_TODOS`. |
-| `pagos.detalle_pago` | Evidencia y auditoría de transacciones | Nunca se almacena CVV ni PAN completo de tarjeta (solo marca + últimos 4 dígitos). |
-| `proveedores.banco_billetera`, `numero_cuenta` | Desembolso de liquidaciones de regalías (`LQ-XXXX`) | Solo configurable por el propio proveedor o administración autorizada; en tablas resumen se expone versión enmascarada (`****1234`). |
-| `auditoria_acciones.ip_origen` | Trazabilidad de seguridad, alertas anti-captura y rate limiting | Visible solo para roles con `AUDITORIA_VER`; filtrado y enmascarado cuando el proveedor consulta trazabilidad de su obra. |
+| `usuarios.nombre`, `apellido`, `email` | Autenticación, facturación `FV-XXXX` y marca de agua en Visor Seguro | Acceso completo solo al titular (`GET /api/auth/profile`) y personal con `USUARIOS_VER`. En trazabilidad de obras y en pedidos **solo digitales** del proveedor, el nombre se enmascara (`Cl*** P.`) y el `email` **nunca** se expone al proveedor. |
+| `usuarios.telefono`, `documento_identidad` | Facturación comercial y contacto logístico únicamente en envíos físicos | Solo titular, factura del propietario y `USUARIOS_VER`. El proveedor **no** recibe teléfono en pedidos digitales y **nunca** recibe `documento_identidad`; solo consulta teléfono y dirección cuando existe un libro **físico** por despachar. |
+| `usuarios.password_hash` | Autenticación segura | Hash irreversible `bcryptjs`; nunca proyectado ni devuelto en ninguna respuesta API. |
+| `pedidos.direccion_envio`, `ciudad` | Exclusivamente entrega física de ejemplares impresos | En compras/alquileres digitales no se solicita captura (`Entrega digital en plataforma`). Acceso restringido al cliente dueño, `PEDIDOS_VER_TODOS` y al proveedor únicamente en órdenes físicas. |
+| `pagos.detalle_pago` | Evidencia y auditoría de transacciones | Todos los datos de tarjeta/banco se procesan directamente en **Mercado Pago**; la plataforma nunca almacena CVV ni PAN completo. |
+| `proveedores.banco_billetera`, `numero_cuenta` | Desembolso de liquidaciones (`LQ-XXXX`) | Solo editable por el titular proveedor o administración autorizada; en vistas resumen se expone enmascarado (`****1234`). |
+| `auditoria_acciones.ip_origen` | Trazabilidad de seguridad, alertas anti-captura y rate limiting | Visible solo para roles con `AUDITORIA_VER`; enmascarado en consultas del proveedor. |

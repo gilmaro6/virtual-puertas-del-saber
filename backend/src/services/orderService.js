@@ -282,13 +282,13 @@ async function fulfillOrderAssetsInTx(connection, { orderId, numeroOrden, usuari
   }
 }
 
-async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio = null, ciudad = null, notas = null, datos_pago = {}, codigo_cupon = null }, ipOrigen) {
-  const validMethods = ['TARJETA', 'PSE', 'TRANSFERENCIA', 'EFECTIVO'];
-  if (!validMethods.includes(metodo_pago)) {
-    throw new AppError('Metodo de pago no soportado', 400);
+async function createOrder(usuarioId, { metodo_pago = 'MERCADOPAGO', direccion_envio = null, ciudad = null, notas = null, codigo_cupon = null }, ipOrigen) {
+  if (metodo_pago !== 'MERCADOPAGO') {
+    throw new AppError(
+      'Los pagos simulados estan deshabilitados. Usa exclusivamente la pasarela oficial Mercado Pago (/api/orders/checkout/mercadopago).',
+      400
+    );
   }
-
-  const sanitizedPayment = validatePaymentDetails(metodo_pago, datos_pago);
 
   const connection = await pool.getConnection();
   let orderId;
@@ -302,11 +302,23 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
     const { preparedItems, subtotalPedido, descuento, impuestos, cuponId, cuponAplicado } = prepared;
     total = prepared.total;
 
+    if (total > 0) {
+      throw new AppError(
+        'Todo pedido con valor superior a $0 debe procesarse obligatoriamente a traves de Mercado Pago (/api/orders/checkout/mercadopago).',
+        400
+      );
+    }
+
+    const needsPhysical = preparedItems.some((item) => item.requiere_envio_fisico);
+    if (needsPhysical && (!direccion_envio || !String(direccion_envio).trim() || !ciudad || !String(ciudad).trim())) {
+      throw new AppError('Ingresa la direccion y ciudad de envio para los libros fisicos', 400);
+    }
+
     orderId = uuidv4();
     numeroOrden = generateOrderNumber();
 
-    const estadoInicial = metodo_pago === 'EFECTIVO' ? 'PENDIENTE' : 'PAGADO';
-    const estadoPago = metodo_pago === 'EFECTIVO' ? 'PENDIENTE' : 'APROBADO';
+    const estadoInicial = 'PAGADO';
+    const estadoPago = 'APROBADO';
 
     await connection.query(
       `INSERT INTO pedidos (id, numero_orden, usuario_id, cupon_id, cupon_codigo, subtotal, descuento, impuestos, total, estado, direccion_envio, ciudad, notas)
@@ -332,21 +344,20 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
 
     await connection.query(
       `INSERT INTO pagos (id, pedido_id, metodo_pago, referencia_transaccion, monto, estado, detalle_pago)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, 'MERCADOPAGO', ?, ?, ?, ?)`,
       [
         uuidv4(),
         orderId,
-        metodo_pago,
-        `TX-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        `CUPON-100-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         total,
         estadoPago,
-        JSON.stringify(sanitizedPayment)
+        JSON.stringify({ provider: 'CUPON_100', cupon: cuponAplicado })
       ]
     );
 
     await connection.query(
       `INSERT INTO historial_estados_pedido (id, pedido_id, estado_anterior, estado_nuevo, cambiado_por, comentario)
-       VALUES (?, ?, NULL, ?, ?, 'Creacion del pedido')`,
+       VALUES (?, ?, NULL, ?, ?, 'Pedido confirmado con cupon de descuento total')`,
       [uuidv4(), orderId, estadoInicial, usuarioId]
     );
 
@@ -357,7 +368,7 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
       subtotalPedido,
       total,
       preparedItems,
-      recordRoyalties: estadoInicial !== 'PENDIENTE'
+      recordRoyalties: false
     });
 
     await connection.commit();
@@ -370,7 +381,7 @@ async function createOrder(usuarioId, { metodo_pago = 'TARJETA', direccion_envio
 
   await logAudit({
     usuarioId,
-    accion: 'CREAR_PEDIDO',
+    accion: 'CREAR_PEDIDO_CUPON_TOTAL',
     entidad: 'pedidos',
     entidadId: orderId,
     detalle: { numero_orden: numeroOrden, total, metodo_pago },
@@ -1646,6 +1657,14 @@ async function logReaderSecurityEvent(bookId, user, evento, ipOrigen) {
   });
 }
 
+function maskClientNameForProvider(nombre, apellido) {
+  const n = String(nombre || '').trim();
+  const a = String(apellido || '').trim();
+  const maskedN = n ? `${n.slice(0, 2)}***` : 'Cl***';
+  const maskedA = a ? `${a.slice(0, 1)}.` : '';
+  return `${maskedN} ${maskedA}`.trim();
+}
+
 async function listProviderOrders(providerUserId, { estado = null } = {}) {
   const [provRows] = await pool.query('SELECT id, nombre_razon_social FROM proveedores WHERE usuario_id = ? LIMIT 1', [providerUserId]);
   const proveedorId = provRows[0]?.id || null;
@@ -1666,7 +1685,7 @@ async function listProviderOrders(providerUserId, { estado = null } = {}) {
 
   const [orders] = await pool.query(
     `SELECT DISTINCT p.id, p.numero_orden, p.estado, p.total, p.direccion_envio, p.ciudad, p.notas, p.creado_en,
-            u.nombre AS cliente_nombre, u.apellido AS cliente_apellido, u.email AS cliente_email, u.telefono AS cliente_telefono,
+            u.nombre AS cliente_nombre, u.apellido AS cliente_apellido, u.telefono AS cliente_telefono,
             pg.metodo_pago, pg.estado AS estado_pago, f.numero_factura
      FROM pedidos p
      INNER JOIN detalle_pedidos dp ON dp.pedido_id = p.id
@@ -1724,9 +1743,22 @@ async function listProviderOrders(providerUserId, { estado = null } = {}) {
     const items = itemsByOrder.get(o.id) || [];
     const tieneFisicos = items.some((it) => it.formato_elegido === 'FISICO');
     return {
-      ...o,
-      cliente: `${o.cliente_nombre || ''} ${o.cliente_apellido || ''}`.trim(),
+      id: o.id,
+      numero_orden: o.numero_orden,
+      estado: o.estado,
+      total: o.total,
+      metodo_pago: o.metodo_pago,
+      estado_pago: o.estado_pago,
+      numero_factura: o.numero_factura,
+      creado_en: o.creado_en,
       tiene_fisicos: tieneFisicos,
+      cliente: tieneFisicos
+        ? `${o.cliente_nombre || ''} ${o.cliente_apellido || ''}`.trim()
+        : maskClientNameForProvider(o.cliente_nombre, o.cliente_apellido),
+      cliente_telefono: tieneFisicos ? (o.cliente_telefono || null) : null,
+      direccion_envio: tieneFisicos ? o.direccion_envio : 'Entrega digital en plataforma',
+      ciudad: tieneFisicos ? o.ciudad : null,
+      notas: tieneFisicos ? o.notas : null,
       items,
       historial_estados: histByOrder.get(o.id) || []
     };
@@ -1788,6 +1820,19 @@ async function updateProviderOrderStatus(orderId, { estado, comentario = null },
   }
   if (current.estado === estado) {
     throw new AppError(`El pedido ya se encuentra en estado ${estado}`, 400);
+  }
+
+  const allowedTransitions = {
+    PAGADO: ['EN_PREPARACION', 'ENVIADO', 'ENTREGADO'],
+    EN_PREPARACION: ['ENVIADO', 'ENTREGADO'],
+    ENVIADO: ['ENTREGADO']
+  };
+  const validNext = allowedTransitions[current.estado] || [];
+  if (!validNext.includes(estado)) {
+    throw new AppError(
+      `Transicion de estado no permitida: no puedes pasar un pedido de ${current.estado} a ${estado}`,
+      400
+    );
   }
 
   const defaultComments = {

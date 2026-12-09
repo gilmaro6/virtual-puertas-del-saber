@@ -29,7 +29,8 @@ async function createRole(req, res, next) {
 
 async function updateRolePermissions(req, res, next) {
   try {
-    const role = await roleService.updateRolePermissions(req.params.id, req.body.permisosIds, req.user.id, req.ip);
+    const rawPerms = req.body?.permisosIds !== undefined ? req.body.permisosIds : req.body?.permisos_ids;
+    const role = await roleService.updateRolePermissions(req.params.id, rawPerms, req.user.id, req.ip);
     res.status(200).json({ status: 'ok', message: 'Permisos del rol actualizados', data: role });
   } catch (error) {
     next(error);

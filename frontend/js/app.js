@@ -1692,41 +1692,6 @@ async function handleReturnedPayment() {
       // Verificacion silenciosa en segundo plano al cargar la tienda
     }
   }
-
-  const raw = sessionStorage.getItem('pds_payment_result');
-  if (!raw) return;
-  sessionStorage.removeItem('pds_payment_result');
-
-  if (window.location.search.includes('payment=')) {
-    window.history.replaceState({}, document.title, window.location.pathname);
-  }
-
-  try {
-    const result = JSON.parse(raw);
-    if (result.status === 'APPROVED' && result.order) {
-      const ord = result.order;
-      const cus = ord.pago && ord.pago.detalle_pago
-        ? (() => {
-            try {
-              const d = typeof ord.pago.detalle_pago === 'string' ? JSON.parse(ord.pago.detalle_pago) : ord.pago.detalle_pago;
-              return d.cus_simulado || '';
-            } catch {
-              return '';
-            }
-          })()
-        : '';
-      document.getElementById('orderSuccessMessage').innerHTML =
-        `Pago PSE aprobado por <strong>${result.bank || 'tu entidad bancaria'}</strong>.<br>Pedido <strong>${ord.numero_orden}</strong> por <strong>${formatCurrency(ord.total)}</strong>${cus ? `<br><span class="small text-muted">Comprobante PSE: <strong>${cus}</strong></span>` : ''}`;
-      document.getElementById('orderSuccessInvoiceLink').href = `factura.html?orderId=${ord.id}`;
-      new bootstrap.Modal(document.getElementById('orderSuccessModal')).show();
-    } else if (result.status === 'REJECTED') {
-      showAlert(`<strong>Pago rechazado (${result.bank || 'PSE'}):</strong> ${result.reason || 'Transaccion no aprobada.'}`, 'danger');
-    } else if (result.status === 'CANCELLED') {
-      showAlert(result.reason || 'Operacion cancelada en el portal bancario.', 'warning');
-    }
-  } catch {
-    // Ignorar formato invalido
-  }
 }
 
 // --- Biblioteca Digital Visual e Historial ---
@@ -2389,6 +2354,8 @@ async function loadMySupplierDashboard() {
     document.getElementById('payoutTipoCuenta').value = proveedor.tipo_cuenta || 'BILLETERA_DIGITAL';
     document.getElementById('payoutNumeroCuenta').value = proveedor.numero_cuenta || '';
 
+    renderProviderPercentageAgreement(proveedor);
+
     kpiEl.innerHTML = `
       <div class="col-6 col-md-3">
         <div class="p-2 border rounded bg-light h-100">
@@ -2448,6 +2415,90 @@ async function loadMySupplierDashboard() {
   } catch (error) {
     kpiEl.innerHTML = `<div class="col-12"><div class="alert alert-danger small mb-0">${error.message}</div></div>`;
   }
+}
+
+function updateProposalSplitPreview() {
+  const input = document.getElementById('proposalPercentageInput');
+  const preview = document.getElementById('proposalSplitPreview');
+  if (!input || !preview) return;
+  const val = Number(input.value);
+  if (!input.value || Number.isNaN(val) || val < 1 || val > 95) {
+    preview.textContent = 'Ingresa un porcentaje entre 1% y 95%. El nuevo valor solo aplicara a futuras ventas cuando sea aceptado por la administracion.';
+    return;
+  }
+  const comm = Math.round((100 - val) * 100) / 100;
+  preview.innerHTML = `Si la administracion aprueba esta propuesta: <strong>${val}% para ti</strong> y <strong>${comm}% de comision para Danzara</strong>.`;
+}
+
+function renderProviderPercentageAgreement(proveedor) {
+  const acceptedBadge = document.getElementById('providerAcceptedPctBadge');
+  const commBadge = document.getElementById('providerCommissionPctLabel');
+  const statusBox = document.getElementById('providerPercentageStatusBox');
+  const propInput = document.getElementById('proposalPercentageInput');
+  const reasonInput = document.getElementById('proposalReasonInput');
+  const submitBtn = document.getElementById('proposalSubmitBtn');
+  if (!statusBox) return;
+
+  const accepted = Number(proveedor.porcentaje_participacion ?? 80);
+  const commission = Math.round((100 - accepted) * 100) / 100;
+  const proposed = proveedor.porcentaje_propuesto !== null && proveedor.porcentaje_propuesto !== undefined
+    ? Number(proveedor.porcentaje_propuesto)
+    : null;
+  const status = proveedor.estado_propuesta_porcentaje || 'SIN_PROPUESTA';
+
+  if (acceptedBadge) acceptedBadge.textContent = `Vigente aceptado: ${accepted}%`;
+  if (commBadge) commBadge.textContent = `Comision libreria: ${commission}%`;
+
+  if (status === 'PENDIENTE' && proposed !== null) {
+    const propComm = Math.round((100 - proposed) * 100) / 100;
+    statusBox.innerHTML = `
+      <div class="alert alert-warning py-2 px-3 mb-0">
+        <div class="fw-semibold"><i class="bi bi-hourglass-split"></i> Propuesta pendiente de revision: <strong>${proposed}% proveedor</strong> / ${propComm}% libreria</div>
+        <div class="text-muted mt-1" style="font-size: 0.78rem;">
+          ${proveedor.motivo_propuesta ? `Tu motivo: "${proveedor.motivo_propuesta}". ` : ''}
+          Mientras la administracion responde, tus ventas y alquileres continuan liquidandose con tu porcentaje vigente aceptado (<strong>${accepted}%</strong>).
+        </div>
+      </div>
+    `;
+    if (propInput) propInput.value = proposed;
+    if (reasonInput) reasonInput.value = proveedor.motivo_propuesta || '';
+    if (submitBtn) submitBtn.innerHTML = '<i class="bi bi-arrow-repeat"></i> Actualizar Propuesta';
+  } else if (status === 'APROBADA') {
+    statusBox.innerHTML = `
+      <div class="alert alert-success py-2 px-3 mb-0">
+        <div class="fw-semibold"><i class="bi bi-check-circle-fill"></i> Acuerdo aprobado por la administracion · Porcentaje aceptado vigente: <strong>${accepted}%</strong></div>
+        ${proveedor.observacion_admin_porcentaje
+          ? `<div class="mt-1" style="font-size: 0.78rem;">Observacion administrativa: "${proveedor.observacion_admin_porcentaje}"</div>`
+          : ''}
+      </div>
+    `;
+    if (propInput) propInput.value = '';
+    if (reasonInput) reasonInput.value = '';
+    if (submitBtn) submitBtn.innerHTML = '<i class="bi bi-send"></i> Enviar Nueva Propuesta';
+  } else if (status === 'RECHAZADA') {
+    statusBox.innerHTML = `
+      <div class="alert alert-danger py-2 px-3 mb-0">
+        <div class="fw-semibold"><i class="bi bi-x-circle-fill"></i> Tu ultima propuesta (${proposed !== null ? `${proposed}%` : '-'}) fue rechazada · Se mantiene vigente <strong>${accepted}%</strong></div>
+        ${proveedor.observacion_admin_porcentaje
+          ? `<div class="mt-1" style="font-size: 0.78rem;">Motivo del administrador: "${proveedor.observacion_admin_porcentaje}"</div>`
+          : ''}
+      </div>
+    `;
+    if (propInput) propInput.value = '';
+    if (reasonInput) reasonInput.value = '';
+    if (submitBtn) submitBtn.innerHTML = '<i class="bi bi-send"></i> Enviar Nueva Propuesta';
+  } else {
+    statusBox.innerHTML = `
+      <div class="text-muted" style="font-size: 0.8rem;">
+        Actualmente recibes el <strong>${accepted}%</strong> de cada venta o alquiler neto y la libreria retiene el <strong>${commission}%</strong>. Puedes proponer un ajuste de porcentaje para revision del administrador.
+      </div>
+    `;
+    if (propInput) propInput.value = '';
+    if (reasonInput) reasonInput.value = '';
+    if (submitBtn) submitBtn.innerHTML = '<i class="bi bi-send"></i> Enviar Propuesta';
+  }
+
+  updateProposalSplitPreview();
 }
 
 async function refreshProviderOrdersBadge() {
@@ -2557,10 +2608,10 @@ async function loadProviderOrders() {
 
             <div class="row g-3 small mb-2">
               <div class="col-md-5">
-                <div class="fw-semibold text-muted mb-1">Datos del cliente y entrega</div>
+                <div class="fw-semibold text-muted mb-1">${o.tiene_fisicos ? 'Datos logísticos de envío' : 'Entrega digital (datos protegidos)'}</div>
                 <div><strong>Cliente:</strong> ${o.cliente}</div>
-                <div><strong>Correo:</strong> ${o.cliente_email}${o.cliente_telefono ? ` &middot; <strong>Tel:</strong> ${o.cliente_telefono}` : ''}</div>
-                <div><strong>Dirección:</strong> ${o.direccion_envio || 'Entrega digital'}${o.ciudad ? ` - ${o.ciudad}` : ''}</div>
+                ${o.tiene_fisicos && o.cliente_telefono ? `<div><strong>Tel. entrega:</strong> ${o.cliente_telefono}</div>` : ''}
+                <div><strong>Dirección:</strong> ${o.direccion_envio || 'Entrega digital en plataforma'}${o.ciudad ? ` - ${o.ciudad}` : ''}</div>
               </div>
               <div class="col-md-7">
                 <div class="fw-semibold text-muted mb-1">Tus libros en esta orden</div>
@@ -2575,8 +2626,8 @@ async function loadProviderOrders() {
                 <div class="col-sm-3">
                   <label class="form-label mb-1 small fw-semibold">Nuevo estado</label>
                   <select class="form-select form-select-sm" id="provOrderState_${o.id}">
-                    <option value="EN_PREPARACION" ${nextDefault === 'EN_PREPARACION' ? 'selected' : ''}>En preparación</option>
-                    <option value="ENVIADO" ${nextDefault === 'ENVIADO' ? 'selected' : ''}>Enviado</option>
+                    ${o.estado === 'PAGADO' ? `<option value="EN_PREPARACION" ${nextDefault === 'EN_PREPARACION' ? 'selected' : ''}>En preparación</option>` : ''}
+                    ${['PAGADO', 'EN_PREPARACION'].includes(o.estado) ? `<option value="ENVIADO" ${nextDefault === 'ENVIADO' ? 'selected' : ''}>Enviado</option>` : ''}
                     <option value="ENTREGADO" ${nextDefault === 'ENTREGADO' ? 'selected' : ''}>Entregado</option>
                   </select>
                 </div>
@@ -2722,6 +2773,34 @@ if (payoutAccountForm) {
         })
       });
       showAlert('Cuenta bancaria o billetera guardada correctamente para recibir pagos.', 'success', pubAlert);
+      await loadMySupplierDashboard();
+    } catch (error) {
+      showAlert(error.message, 'danger', pubAlert);
+    }
+  });
+}
+
+const proposalPctInputEl = document.getElementById('proposalPercentageInput');
+if (proposalPctInputEl) {
+  proposalPctInputEl.addEventListener('input', updateProposalSplitPreview);
+}
+
+const percentageProposalForm = document.getElementById('percentageProposalForm');
+if (percentageProposalForm) {
+  percentageProposalForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pubAlert = document.getElementById('pubAlert');
+    const pctVal = Number(document.getElementById('proposalPercentageInput')?.value);
+    const motivo = document.getElementById('proposalReasonInput')?.value.trim() || '';
+    try {
+      const res = await apiRequest('/royalties/my/percentage-proposal', {
+        method: 'POST',
+        body: JSON.stringify({
+          porcentaje_propuesto: pctVal,
+          motivo_propuesta: motivo
+        })
+      });
+      showAlert(res.message || 'Propuesta enviada a revision administrativa.', 'success', pubAlert);
       await loadMySupplierDashboard();
     } catch (error) {
       showAlert(error.message, 'danger', pubAlert);

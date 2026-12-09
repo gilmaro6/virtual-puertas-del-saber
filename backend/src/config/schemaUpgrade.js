@@ -102,9 +102,30 @@ async function ensureDatabaseUpgrades() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
-  // Columnas financieras de proveedores
+  // Columnas financieras y flujo de negociacion de porcentaje de proveedores
   await ensureColumn('proveedores', 'porcentaje_participacion', 'ALTER TABLE proveedores ADD COLUMN porcentaje_participacion DECIMAL(5, 2) NOT NULL DEFAULT 80.00 AFTER direccion');
-  await ensureColumn('proveedores', 'banco_billetera', 'ALTER TABLE proveedores ADD COLUMN banco_billetera VARCHAR(80) NULL AFTER porcentaje_participacion');
+  await ensureColumn('proveedores', 'porcentaje_propuesto', 'ALTER TABLE proveedores ADD COLUMN porcentaje_propuesto DECIMAL(5, 2) NULL DEFAULT NULL AFTER porcentaje_participacion');
+  await ensureColumn(
+    'proveedores',
+    'estado_propuesta_porcentaje',
+    "ALTER TABLE proveedores ADD COLUMN estado_propuesta_porcentaje ENUM('SIN_PROPUESTA', 'PENDIENTE', 'APROBADA', 'RECHAZADA') NOT NULL DEFAULT 'SIN_PROPUESTA' AFTER porcentaje_propuesto"
+  );
+  await ensureColumn('proveedores', 'motivo_propuesta', 'ALTER TABLE proveedores ADD COLUMN motivo_propuesta VARCHAR(255) NULL DEFAULT NULL AFTER estado_propuesta_porcentaje');
+  await ensureColumn('proveedores', 'observacion_admin_porcentaje', 'ALTER TABLE proveedores ADD COLUMN observacion_admin_porcentaje VARCHAR(255) NULL DEFAULT NULL AFTER motivo_propuesta');
+  await ensureColumn('proveedores', 'fecha_propuesta', 'ALTER TABLE proveedores ADD COLUMN fecha_propuesta TIMESTAMP NULL DEFAULT NULL AFTER observacion_admin_porcentaje');
+  await ensureColumn('proveedores', 'fecha_decision_porcentaje', 'ALTER TABLE proveedores ADD COLUMN fecha_decision_porcentaje TIMESTAMP NULL DEFAULT NULL AFTER fecha_propuesta');
+  await ensureColumn('proveedores', 'decidido_por_porcentaje', 'ALTER TABLE proveedores ADD COLUMN decidido_por_porcentaje CHAR(36) NULL DEFAULT NULL AFTER fecha_decision_porcentaje');
+  await ensureConstraint(
+    'proveedores',
+    'chk_prov_pct_propuesto',
+    'ALTER TABLE proveedores ADD CONSTRAINT chk_prov_pct_propuesto CHECK (porcentaje_propuesto IS NULL OR (porcentaje_propuesto >= 1 AND porcentaje_propuesto <= 95))'
+  );
+  await ensureConstraint(
+    'proveedores',
+    'fk_proveedores_decisor_pct',
+    'ALTER TABLE proveedores ADD CONSTRAINT fk_proveedores_decisor_pct FOREIGN KEY (decidido_por_porcentaje) REFERENCES usuarios (id) ON DELETE SET NULL ON UPDATE CASCADE'
+  );
+  await ensureColumn('proveedores', 'banco_billetera', 'ALTER TABLE proveedores ADD COLUMN banco_billetera VARCHAR(80) NULL AFTER decidido_por_porcentaje');
   await ensureColumn('proveedores', 'tipo_cuenta', 'ALTER TABLE proveedores ADD COLUMN tipo_cuenta VARCHAR(40) NULL AFTER banco_billetera');
   await ensureColumn('proveedores', 'numero_cuenta', 'ALTER TABLE proveedores ADD COLUMN numero_cuenta VARCHAR(60) NULL AFTER tipo_cuenta');
 
@@ -303,6 +324,16 @@ async function ensureDatabaseUpgrades() {
   // Dias de alquiler elegidos por el cliente (calculo automatico tarifa_diaria * dias)
   await ensureColumn('carrito_items', 'dias_alquiler_elegidos', 'ALTER TABLE carrito_items ADD COLUMN dias_alquiler_elegidos INT NULL DEFAULT NULL AFTER formato_elegido');
   await ensureColumn('detalle_pedidos', 'dias_alquiler_elegidos', 'ALTER TABLE detalle_pedidos ADD COLUMN dias_alquiler_elegidos INT NULL DEFAULT NULL AFTER formato_elegido');
+  await ensureConstraint(
+    'carrito_items',
+    'chk_carrito_dias_alquiler',
+    'ALTER TABLE carrito_items ADD CONSTRAINT chk_carrito_dias_alquiler CHECK (dias_alquiler_elegidos IS NULL OR dias_alquiler_elegidos >= 1)'
+  );
+  await ensureConstraint(
+    'detalle_pedidos',
+    'chk_detalle_dias_alquiler',
+    'ALTER TABLE detalle_pedidos ADD CONSTRAINT chk_detalle_dias_alquiler CHECK (dias_alquiler_elegidos IS NULL OR dias_alquiler_elegidos >= 1)'
+  );
 
   // 4. Roles, permisos y segregacion estricta de ADMIN
   await pool.query(`

@@ -18,6 +18,40 @@ async function updateMyPayoutAccount(req, res, next) {
   }
 }
 
+async function submitMyPercentageProposal(req, res, next) {
+  try {
+    const data = await royaltyService.submitMyPercentageProposal(req.user.id, req.body, req.ip);
+    res.status(200).json({
+      status: 'ok',
+      message: 'Propuesta de porcentaje enviada a revision administrativa. Tu porcentaje vigente no cambia hasta su aprobacion.',
+      data
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function decideSupplierPercentageProposal(req, res, next) {
+  try {
+    const data = await royaltyService.decideSupplierPercentageProposal(
+      req.params.id,
+      req.body,
+      req.user.id,
+      req.ip
+    );
+    const approved = data.estado_propuesta_porcentaje === 'APROBADA';
+    res.status(200).json({
+      status: 'ok',
+      message: approved
+        ? `Propuesta aprobada. Nuevo porcentaje vigente aceptado: ${Number(data.porcentaje_participacion)}%`
+        : 'Propuesta rechazada. Se mantiene el porcentaje vigente del proveedor.',
+      data
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 async function getMyPublicationTraceability(req, res, next) {
   try {
     const data = await royaltyService.getMyPublicationTraceability(
@@ -61,6 +95,8 @@ async function createSupplierSettlement(req, res, next) {
 module.exports = {
   getMySupplierDashboard,
   updateMyPayoutAccount,
+  submitMyPercentageProposal,
+  decideSupplierPercentageProposal,
   getMyPublicationTraceability,
   listSupplierSettlementSummary,
   listSettlements,

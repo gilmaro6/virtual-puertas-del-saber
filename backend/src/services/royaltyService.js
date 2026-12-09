@@ -14,6 +14,61 @@ function roundMoney(value) {
   return Math.round((Number(value) || 0) * 100) / 100;
 }
 
+function validatePercentageProposal(porcentajePropuesto, porcentajeVigente = 80) {
+  const pct = Number(porcentajePropuesto);
+  if (!Number.isFinite(pct) || pct < 1 || pct > 95) {
+    throw new AppError('El porcentaje propuesto debe estar entre 1% y 95%', 400);
+  }
+  const roundedPct = roundMoney(pct);
+  const currentPct = roundMoney(Number(porcentajeVigente ?? 80));
+  if (roundedPct === currentPct) {
+    throw new AppError(`El porcentaje propuesto (${roundedPct}%) ya coincide con tu porcentaje vigente aceptado`, 400);
+  }
+  return roundedPct;
+}
+
+function resolvePercentageDecision({
+  decision,
+  porcentaje_propuesto,
+  porcentaje_aceptado,
+  porcentaje_actual = 80,
+  observacion = ''
+}) {
+  const normalized = String(decision || '').trim().toUpperCase();
+  if (!['APROBAR', 'RECHAZAR'].includes(normalized)) {
+    throw new AppError('La decision debe ser APROBAR o RECHAZAR', 400);
+  }
+  const cleanObs = String(observacion || '').trim().slice(0, 255);
+  const currentPct = roundMoney(Number(porcentaje_actual ?? 80));
+
+  if (normalized === 'RECHAZAR') {
+    if (cleanObs.length < 5) {
+      throw new AppError('Debes indicar una observacion o motivo (minimo 5 caracteres) al rechazar la propuesta', 400);
+    }
+    return {
+      decision: 'RECHAZAR',
+      nextStatus: 'RECHAZADA',
+      nextAcceptedPct: currentPct,
+      observacion: cleanObs
+    };
+  }
+
+  const rawAccepted = porcentaje_aceptado !== undefined && porcentaje_aceptado !== null && String(porcentaje_aceptado).trim() !== ''
+    ? Number(porcentaje_aceptado)
+    : Number(porcentaje_propuesto);
+
+  if (!Number.isFinite(rawAccepted) || rawAccepted < 1 || rawAccepted > 95) {
+    throw new AppError('El porcentaje aceptado por la administracion debe estar entre 1% y 95%', 400);
+  }
+
+  return {
+    decision: 'APROBAR',
+    nextStatus: 'APROBADA',
+    nextAcceptedPct: roundMoney(rawAccepted),
+    observacion: cleanObs || null
+  };
+}
+
 function calculateRoyaltySplit(valorBruto, porcentajeProveedor = 80) {
   const gross = Number(valorBruto);
   const pct = Number(porcentajeProveedor ?? 80);
@@ -198,13 +253,23 @@ async function getMySupplierDashboard(usuarioId) {
   );
 
   const s = summaryRows[0] || {};
+  const acceptedPct = Number(supplier.porcentaje_participacion) || 80;
   return {
     proveedor: {
       id: supplier.id,
       nombre_razon_social: supplier.nombre_razon_social,
       nit_documento: supplier.nit_documento,
       tipo_proveedor: supplier.tipo_proveedor,
-      porcentaje_participacion: Number(supplier.porcentaje_participacion) || 80,
+      porcentaje_participacion: acceptedPct,
+      comision_libreria_vigente: roundMoney(100 - acceptedPct),
+      porcentaje_propuesto: supplier.porcentaje_propuesto !== null && supplier.porcentaje_propuesto !== undefined
+        ? Number(supplier.porcentaje_propuesto)
+        : null,
+      estado_propuesta_porcentaje: supplier.estado_propuesta_porcentaje || 'SIN_PROPUESTA',
+      motivo_propuesta: supplier.motivo_propuesta || '',
+      observacion_admin_porcentaje: supplier.observacion_admin_porcentaje || '',
+      fecha_propuesta: supplier.fecha_propuesta || null,
+      fecha_decision_porcentaje: supplier.fecha_decision_porcentaje || null,
       banco_billetera: supplier.banco_billetera || '',
       tipo_cuenta: supplier.tipo_cuenta || '',
       numero_cuenta: supplier.numero_cuenta || '',
@@ -252,6 +317,120 @@ async function updateMyPayoutAccount(usuarioId, { banco_billetera, tipo_cuenta, 
   });
 
   const [updated] = await pool.query('SELECT * FROM proveedores WHERE id = ?', [supplier.id]);
+  return updated[0];
+}
+
+async function submitMyPercentageProposal(usuarioId, { porcentaje_propuesto, motivo_propuesta = '' }, ipOrigen) {
+  const supplier = await resolveOrCreateUserSupplier(usuarioId);
+  const currentAcceptedPct = Number(supplier.porcentaje_participacion ?? 80);
+  const proposedPct = validatePercentageProposal(porcentaje_propuesto, currentAcceptedPct);
+  const cleanReason = String(motivo_propuesta || '').trim().slice(0, 255) || null;
+
+  // Regla de negocio: proponer un porcentaje NUNCA altera porcentaje_participacion hasta que el administrador apruebe
+  await pool.query(
+    `UPDATE proveedores
+     SET porcentaje_propuesto = ?,
+         estado_propuesta_porcentaje = 'PENDIENTE',
+         motivo_propuesta = ?,
+         observacion_admin_porcentaje = NULL,
+         fecha_propuesta = CURRENT_TIMESTAMP,
+         fecha_decision_porcentaje = NULL,
+         decidido_por_porcentaje = NULL
+     WHERE id = ?`,
+    [proposedPct, cleanReason, supplier.id]
+  );
+
+  await logAudit({
+    usuarioId,
+    accion: 'PROPONER_PORCENTAJE_PROVEEDOR',
+    entidad: 'proveedores',
+    entidadId: String(supplier.id),
+    detalle: {
+      porcentaje_vigente_aceptado: currentAcceptedPct,
+      porcentaje_propuesto: proposedPct,
+      motivo_propuesta: cleanReason
+    },
+    ipOrigen
+  });
+
+  const [updated] = await pool.query('SELECT * FROM proveedores WHERE id = ?', [supplier.id]);
+  const row = updated[0];
+  return {
+    id: row.id,
+    porcentaje_participacion: Number(row.porcentaje_participacion),
+    porcentaje_propuesto: Number(row.porcentaje_propuesto),
+    estado_propuesta_porcentaje: row.estado_propuesta_porcentaje,
+    motivo_propuesta: row.motivo_propuesta || '',
+    fecha_propuesta: row.fecha_propuesta
+  };
+}
+
+async function decideSupplierPercentageProposal(
+  supplierIdRaw,
+  { decision, porcentaje_aceptado, observacion = '' },
+  adminId,
+  ipOrigen
+) {
+  const supplierId = Number(supplierIdRaw);
+  if (!supplierId) {
+    throw new AppError('Proveedor invalido', 400);
+  }
+
+  const [rows] = await pool.query('SELECT * FROM proveedores WHERE id = ?', [supplierId]);
+  if (rows.length === 0) {
+    throw new AppError('Proveedor no encontrado', 404);
+  }
+  const supplier = rows[0];
+  if (supplier.estado_propuesta_porcentaje !== 'PENDIENTE' || supplier.porcentaje_propuesto === null) {
+    throw new AppError('Este proveedor no tiene una propuesta de porcentaje pendiente por revisar', 400);
+  }
+
+  const previousPct = Number(supplier.porcentaje_participacion ?? 80);
+  const proposedPct = Number(supplier.porcentaje_propuesto);
+  const outcome = resolvePercentageDecision({
+    decision,
+    porcentaje_propuesto: proposedPct,
+    porcentaje_aceptado,
+    porcentaje_actual: previousPct,
+    observacion
+  });
+
+  await pool.query(
+    `UPDATE proveedores
+     SET porcentaje_participacion = ?,
+         estado_propuesta_porcentaje = ?,
+         observacion_admin_porcentaje = ?,
+         fecha_decision_porcentaje = CURRENT_TIMESTAMP,
+         decidido_por_porcentaje = ?
+     WHERE id = ?`,
+    [outcome.nextAcceptedPct, outcome.nextStatus, outcome.observacion, adminId, supplierId]
+  );
+
+  await logAudit({
+    usuarioId: adminId,
+    accion: 'DECIDIR_PORCENTAJE_PROVEEDOR',
+    entidad: 'proveedores',
+    entidadId: String(supplierId),
+    detalle: {
+      decision: outcome.decision,
+      porcentaje_anterior: previousPct,
+      porcentaje_propuesto: proposedPct,
+      porcentaje_aceptado_vigente: outcome.nextAcceptedPct,
+      comision_libreria_vigente: roundMoney(100 - outcome.nextAcceptedPct),
+      observacion: outcome.observacion
+    },
+    ipOrigen
+  });
+
+  const [updated] = await pool.query(
+    `SELECT pr.*, u.email AS usuario_email, u.rol AS usuario_rol,
+            CONCAT(udec.nombre, ' ', udec.apellido) AS decidido_por_nombre
+     FROM proveedores pr
+     LEFT JOIN usuarios u ON pr.usuario_id = u.id
+     LEFT JOIN usuarios udec ON pr.decidido_por_porcentaje = udec.id
+     WHERE pr.id = ?`,
+    [supplierId]
+  );
   return updated[0];
 }
 
@@ -340,7 +519,8 @@ async function getMyPublicationTraceability(bookId, usuarioId, userPerms = []) {
 async function listSupplierSettlementSummary() {
   const [rows] = await pool.query(
     `SELECT pr.id, pr.nombre_razon_social, pr.nit_documento, pr.tipo_proveedor,
-            pr.porcentaje_participacion, pr.banco_billetera, pr.tipo_cuenta, pr.numero_cuenta, pr.activo,
+            pr.porcentaje_participacion, pr.porcentaje_propuesto, pr.estado_propuesta_porcentaje,
+            pr.banco_billetera, pr.tipo_cuenta, pr.numero_cuenta, pr.activo,
             u.email AS usuario_email,
             COALESCE(SUM(CASE WHEN rp.estado = 'PENDIENTE' THEN rp.monto_proveedor ELSE 0 END), 0) AS saldo_pendiente,
             COALESCE(SUM(CASE WHEN rp.estado = 'PENDIENTE' THEN 1 ELSE 0 END), 0) AS movimientos_pendientes,
@@ -350,7 +530,8 @@ async function listSupplierSettlementSummary() {
      LEFT JOIN usuarios u ON pr.usuario_id = u.id
      LEFT JOIN regalias_proveedor rp ON rp.proveedor_id = pr.id
      GROUP BY pr.id, pr.nombre_razon_social, pr.nit_documento, pr.tipo_proveedor,
-              pr.porcentaje_participacion, pr.banco_billetera, pr.tipo_cuenta, pr.numero_cuenta, pr.activo, u.email
+              pr.porcentaje_participacion, pr.porcentaje_propuesto, pr.estado_propuesta_porcentaje,
+              pr.banco_billetera, pr.tipo_cuenta, pr.numero_cuenta, pr.activo, u.email
      ORDER BY saldo_pendiente DESC, pr.nombre_razon_social ASC`
   );
   return rows.map((row) => ({
@@ -479,6 +660,8 @@ async function createSupplierSettlement(
 }
 
 module.exports = {
+  validatePercentageProposal,
+  resolvePercentageDecision,
   calculateRoyaltySplit,
   calculateOrderRoyaltyAllocations,
   resolveOrCreateUserSupplier,
@@ -486,6 +669,8 @@ module.exports = {
   cancelOrderRoyalties,
   getMySupplierDashboard,
   updateMyPayoutAccount,
+  submitMyPercentageProposal,
+  decideSupplierPercentageProposal,
   getMyPublicationTraceability,
   listSupplierSettlementSummary,
   listSettlements,

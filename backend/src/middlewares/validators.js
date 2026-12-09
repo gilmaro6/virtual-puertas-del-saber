@@ -69,18 +69,18 @@ function validateBookPayload(req, res, next) {
   if (stock_fisico !== undefined && (Number.isNaN(Number(stock_fisico)) || Number(stock_fisico) < 0)) {
     return next(new AppError('El stock fisico no puede ser negativo', 400));
   }
-  if (dias_alquiler !== undefined && (Number.isNaN(Number(dias_alquiler)) || Number(dias_alquiler) < 1)) {
-    return next(new AppError('Los dias de alquiler deben ser al menos 1', 400));
+  if (dias_alquiler !== undefined && (Number.isNaN(Number(dias_alquiler)) || Number(dias_alquiler) < 1 || Number(dias_alquiler) > 365)) {
+    return next(new AppError('Los dias de alquiler deben estar entre 1 y 365', 400));
   }
   return next();
 }
 
 function validateOrderPayload(req, res, next) {
   const body = req.body || {};
-  const { metodo_pago = 'TARJETA' } = body;
-  const allowed = ['MERCADOPAGO', 'TARJETA', 'PSE', 'TRANSFERENCIA', 'EFECTIVO'];
+  const { metodo_pago = 'MERCADOPAGO' } = body;
+  const allowed = ['MERCADOPAGO'];
   if (!allowed.includes(metodo_pago)) {
-    return next(new AppError('Metodo de pago no soportado', 400));
+    return next(new AppError('Metodo de pago no soportado. El unico canal oficial habilitado es Mercado Pago.', 400));
   }
   const forbiddenCalculatedFields = [
     'subtotal',
@@ -90,7 +90,9 @@ function validateOrderPayload(req, res, next) {
     'precio_unitario',
     'porcentaje_proveedor',
     'monto_proveedor',
-    'comision_libreria'
+    'comision_libreria',
+    'formato_elegido',
+    'dias_alquiler_elegidos'
   ];
   const tamperedField = forbiddenCalculatedFields.find((field) => body[field] !== undefined);
   if (tamperedField) {

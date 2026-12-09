@@ -358,14 +358,32 @@ const openApiSpec = {
       post: {
         tags: ['Pedidos y Visor'],
         security: [{ BearerAuth: [] }],
-        summary: 'Confirmar pedido con pago directo o contraentrega, cupon opcional y factura automatica',
-        responses: { 201: { description: 'Pedido y factura generados' } }
+        summary: 'Confirmar pedido con cupon de descuento total ($0). Para pedidos con saldo > $0 usar /orders/checkout/mercadopago',
+        responses: { 201: { description: 'Pedido $0 y factura generados' }, 400: { description: 'Pago debe realizarse por Mercado Pago' } }
+      }
+    },
+    '/orders/provider/my': {
+      get: {
+        tags: ['Pedidos y Visor'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Listar pedidos recibidos por el proveedor (con minimizacion PII en ordenes digitales)',
+        parameters: [{ name: 'estado', in: 'query', schema: { type: 'string' } }],
+        responses: { 200: { description: 'Pedidos del proveedor' }, 403: { description: 'Sin permiso PUBLICAR_LIBROS_PROPIOS' } }
+      }
+    },
+    '/orders/provider/{id}/status': {
+      patch: {
+        tags: ['Pedidos y Visor'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Avanzar estado logistico de pedido pagado del proveedor (EN_PREPARACION -> ENVIADO -> ENTREGADO)',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { 200: { description: 'Estado actualizado con trazabilidad' }, 400: { description: 'Transicion no permitida' }, 403: { description: 'Pedido ajeno' } }
       }
     },
     '/orders/payment-gateway/config': {
       get: {
         tags: ['Pedidos y Visor'],
-        summary: 'Consultar configuracion activa de pasarela Mercado Pago Sandbox',
+        summary: 'Consultar configuracion activa de la pasarela oficial Mercado Pago',
         responses: { 200: { description: 'Configuracion de pasarela' } }
       }
     },
@@ -500,6 +518,29 @@ const openApiSpec = {
         security: [{ BearerAuth: [] }],
         summary: 'Configurar banco o billetera donde el proveedor recibe pagos',
         responses: { 200: { description: 'Cuenta de cobro actualizada' } }
+      }
+    },
+    '/royalties/my/percentage-proposal': {
+      post: {
+        tags: ['Regalias y Proveedores'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Enviar propuesta de porcentaje de ganancia del proveedor (1% a 95%) sin modificar el porcentaje vigente aceptado',
+        responses: {
+          200: { description: 'Propuesta registrada en estado PENDIENTE para revision administrativa' },
+          400: { description: 'Porcentaje fuera de rango o igual al vigente' }
+        }
+      }
+    },
+    '/royalties/admin/suppliers/{id}/percentage-decision': {
+      patch: {
+        tags: ['Regalias y Proveedores'],
+        security: [{ BearerAuth: [] }],
+        summary: 'Aprobar (con porcentaje propuesto o acordado) o rechazar propuesta de porcentaje de un proveedor (PROVEEDORES_GESTIONAR)',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: {
+          200: { description: 'Decision administrativa registrada y auditada' },
+          400: { description: 'Sin propuesta pendiente o parametros invalidos' }
+        }
       }
     },
     '/royalties/publications/{bookId}/traceability': {

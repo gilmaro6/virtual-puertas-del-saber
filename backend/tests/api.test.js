@@ -13,7 +13,12 @@ const {
 const { extractDocumentContent, saveUploadedDocument } = require('../src/services/bookService');
 const { resolveChosenFormat, resolveRentalDays, calculateRentalTotal } = require('../src/services/cartService');
 const { validatePaymentDetails } = require('../src/services/orderService');
-const { calculateRoyaltySplit, calculateOrderRoyaltyAllocations } = require('../src/services/royaltyService');
+const {
+  validatePercentageProposal,
+  resolvePercentageDecision,
+  calculateRoyaltySplit,
+  calculateOrderRoyaltyAllocations
+} = require('../src/services/royaltyService');
 const { generateCaptcha } = require('../src/services/authService');
 const { calculateCouponDiscount } = require('../src/services/couponService');
 const {
@@ -262,14 +267,17 @@ test('validateBookPayload rechaza precios negativos, valida modalidad_oferta y p
   assert.equal(errValid, undefined);
 });
 
-test('validateOrderPayload rechaza metodos no soportados y cualquier manipulacion de totales/comisiones desde cliente (API-02)', () => {
-  let errMethod;
-  validateOrderPayload({ body: { metodo_pago: 'BITCOIN' } }, {}, (e) => {
-    errMethod = e;
-  });
-  assert.equal(errMethod.statusCode, 400);
+test('validateOrderPayload rechaza metodos simulados/no soportados y cualquier manipulacion de totales/comisiones desde cliente (API-02)', () => {
+  for (const forbiddenMethod of ['BITCOIN', 'TARJETA', 'PSE', 'TRANSFERENCIA', 'EFECTIVO']) {
+    let errMethod;
+    validateOrderPayload({ body: { metodo_pago: forbiddenMethod } }, {}, (e) => {
+      errMethod = e;
+    });
+    assert.ok(errMethod, `Debe rechazar metodo ${forbiddenMethod}`);
+    assert.equal(errMethod.statusCode, 400);
+  }
 
-  for (const field of ['total', 'descuento', 'subtotal', 'porcentaje_proveedor', 'monto_proveedor', 'comision_libreria']) {
+  for (const field of ['total', 'descuento', 'subtotal', 'porcentaje_proveedor', 'monto_proveedor', 'comision_libreria', 'formato_elegido', 'dias_alquiler_elegidos']) {
     let errTamper;
     validateOrderPayload({ body: { metodo_pago: 'MERCADOPAGO', [field]: 1 } }, {}, (e) => {
       errTamper = e;
@@ -354,6 +362,47 @@ test('calculateRoyaltySplit y calculateOrderRoyaltyAllocations garantizan cuadre
   for (const a of allocations) {
     assert.equal(Math.round((a.split.monto_proveedor + a.split.comision_libreria) * 100), Math.round(a.split.valor_bruto * 100));
   }
+});
+
+test('Negociacion de porcentaje de ganancia: valida propuesta del proveedor y decision del administrador (API-02)', () => {
+  assert.equal(validatePercentageProposal(85, 80), 85);
+  assert.throws(() => validatePercentageProposal(80, 80), (err) => err.statusCode === 400);
+  assert.throws(() => validatePercentageProposal(0, 80), (err) => err.statusCode === 400);
+  assert.throws(() => validatePercentageProposal(99, 80), (err) => err.statusCode === 400);
+
+  // Rechazo mantiene porcentaje vigente y exige observacion clara
+  assert.throws(
+    () => resolvePercentageDecision({ decision: 'RECHAZAR', porcentaje_propuesto: 88, porcentaje_actual: 80, observacion: 'No' }),
+    (err) => err.statusCode === 400
+  );
+  const rejected = resolvePercentageDecision({
+    decision: 'RECHAZAR',
+    porcentaje_propuesto: 88,
+    porcentaje_actual: 80,
+    observacion: 'El margen maximo aprobado para esta categoria es 82%'
+  });
+  assert.equal(rejected.nextStatus, 'RECHAZADA');
+  assert.equal(rejected.nextAcceptedPct, 80);
+
+  // Aprobacion exacta y aprobacion con contraporcentaje acordado
+  const approvedExact = resolvePercentageDecision({
+    decision: 'APROBAR',
+    porcentaje_propuesto: 85,
+    porcentaje_actual: 80,
+    observacion: 'Aprobado por volumen de catalogo'
+  });
+  assert.equal(approvedExact.nextStatus, 'APROBADA');
+  assert.equal(approvedExact.nextAcceptedPct, 85);
+
+  const approvedCounter = resolvePercentageDecision({
+    decision: 'APROBAR',
+    porcentaje_propuesto: 90,
+    porcentaje_aceptado: 82.5,
+    porcentaje_actual: 80,
+    observacion: 'Acuerdo intermedio del 82.5%'
+  });
+  assert.equal(approvedCounter.nextStatus, 'APROBADA');
+  assert.equal(approvedCounter.nextAcceptedPct, 82.5);
 });
 
 test('Mercado Pago Sandbox service crea preferencias y verifica respuestas exitosas y rechazadas (PROD-01/TST-03)', async () => {

@@ -17,13 +17,23 @@ router.put(
   requirePermission('PUBLICAR_LIBROS_PROPIOS'),
   royaltyController.updateMyPayoutAccount
 );
+router.post(
+  '/my/percentage-proposal',
+  requirePermission('PUBLICAR_LIBROS_PROPIOS'),
+  royaltyController.submitMyPercentageProposal
+);
 router.get(
   '/publications/:bookId/traceability',
   requirePermission('PUBLICAR_LIBROS_PROPIOS', 'CATALOGO_EDITAR', 'CATALOGO_APROBAR'),
   royaltyController.getMyPublicationTraceability
 );
 
-// Liquidaciones administrativas a proveedores
+// Liquidaciones y aprobacion de porcentajes a proveedores
+router.patch(
+  '/admin/suppliers/:id/percentage-decision',
+  requirePermission('PROVEEDORES_GESTIONAR'),
+  royaltyController.decideSupplierPercentageProposal
+);
 router.get(
   '/admin/summary',
   requirePermission('LIQUIDACIONES_GESTIONAR'),

@@ -170,6 +170,13 @@ CREATE TABLE IF NOT EXISTS proveedores (
   email VARCHAR(150) NULL,
   direccion VARCHAR(200) NULL,
   porcentaje_participacion DECIMAL(5, 2) NOT NULL DEFAULT 80.00,
+  porcentaje_propuesto DECIMAL(5, 2) NULL DEFAULT NULL,
+  estado_propuesta_porcentaje ENUM('SIN_PROPUESTA', 'PENDIENTE', 'APROBADA', 'RECHAZADA') NOT NULL DEFAULT 'SIN_PROPUESTA',
+  motivo_propuesta VARCHAR(255) NULL DEFAULT NULL,
+  observacion_admin_porcentaje VARCHAR(255) NULL DEFAULT NULL,
+  fecha_propuesta TIMESTAMP NULL DEFAULT NULL,
+  fecha_decision_porcentaje TIMESTAMP NULL DEFAULT NULL,
+  decidido_por_porcentaje CHAR(36) NULL DEFAULT NULL,
   banco_billetera VARCHAR(80) NULL,
   tipo_cuenta VARCHAR(40) NULL,
   numero_cuenta VARCHAR(60) NULL,
@@ -178,15 +185,21 @@ CREATE TABLE IF NOT EXISTS proveedores (
   creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   CONSTRAINT chk_prov_participacion CHECK (porcentaje_participacion >= 0 AND porcentaje_participacion <= 100),
+  CONSTRAINT chk_prov_pct_propuesto CHECK (porcentaje_propuesto IS NULL OR (porcentaje_propuesto >= 1 AND porcentaje_propuesto <= 95)),
   UNIQUE KEY uk_proveedores_nit (nit_documento),
   UNIQUE KEY uk_proveedores_usuario (usuario_id),
   KEY idx_proveedores_tipo (tipo_proveedor),
+  KEY idx_proveedores_estado_propuesta (estado_propuesta_porcentaje),
   CONSTRAINT fk_proveedores_usuario
     FOREIGN KEY (usuario_id) REFERENCES usuarios (id)
     ON DELETE SET NULL
     ON UPDATE CASCADE,
   CONSTRAINT fk_proveedores_creador
     FOREIGN KEY (creado_por) REFERENCES usuarios (id)
+    ON DELETE SET NULL
+    ON UPDATE CASCADE,
+  CONSTRAINT fk_proveedores_decisor_pct
+    FOREIGN KEY (decidido_por_porcentaje) REFERENCES usuarios (id)
     ON DELETE SET NULL
     ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -343,6 +356,7 @@ CREATE TABLE IF NOT EXISTS carrito_items (
   PRIMARY KEY (id),
   UNIQUE KEY uk_carrito_usuario_libro_tipo_fmt (usuario_id, libro_id, tipo_operacion, formato_elegido),
   KEY idx_carrito_usuario (usuario_id),
+  CONSTRAINT chk_carrito_dias_alquiler CHECK (dias_alquiler_elegidos IS NULL OR dias_alquiler_elegidos >= 1),
   CONSTRAINT fk_carrito_usuario
     FOREIGN KEY (usuario_id) REFERENCES usuarios (id)
     ON DELETE CASCADE
@@ -446,6 +460,7 @@ CREATE TABLE IF NOT EXISTS detalle_pedidos (
   PRIMARY KEY (id),
   KEY idx_detalle_pedido (pedido_id),
   KEY idx_detalle_libro (libro_id),
+  CONSTRAINT chk_detalle_dias_alquiler CHECK (dias_alquiler_elegidos IS NULL OR dias_alquiler_elegidos >= 1),
   CONSTRAINT fk_detalle_pedido
     FOREIGN KEY (pedido_id) REFERENCES pedidos (id)
     ON DELETE CASCADE

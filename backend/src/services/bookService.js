@@ -1031,10 +1031,12 @@ async function ensureUserSupplier(usuarioId) {
 async function listSuppliers() {
   const [rows] = await pool.query(
     `SELECT pr.*, u.email AS usuario_email, u.rol AS usuario_rol,
+            CONCAT(udec.nombre, ' ', udec.apellido) AS decidido_por_nombre,
             (SELECT COUNT(*) FROM libros l WHERE l.proveedor_id = pr.id) AS total_libros
      FROM proveedores pr
      LEFT JOIN usuarios u ON pr.usuario_id = u.id
-     ORDER BY pr.activo DESC, pr.nombre_razon_social ASC`
+     LEFT JOIN usuarios udec ON pr.decidido_por_porcentaje = udec.id
+     ORDER BY (pr.estado_propuesta_porcentaje = 'PENDIENTE') DESC, pr.activo DESC, pr.nombre_razon_social ASC`
   );
   return rows;
 }
@@ -1190,7 +1192,12 @@ async function updateSupplier(id, data, usuarioId, ipOrigen) {
     accion: 'ACTUALIZAR_PROVEEDOR',
     entidad: 'proveedores',
     entidadId: String(numericId),
-    detalle: { nombre_razon_social: nextNombre, activo: nextActivo },
+    detalle: {
+      nombre_razon_social: nextNombre,
+      porcentaje_anterior: Number(current.porcentaje_participacion ?? 80),
+      porcentaje_participacion: nextPct,
+      activo: nextActivo
+    },
     ipOrigen
   });
 

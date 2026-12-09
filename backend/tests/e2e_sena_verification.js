@@ -199,11 +199,32 @@ async function runVerification() {
     });
     assert.equal(provSelfApprove.status, 403);
 
-    // 3. API-02: Tampering en orden y cupones
+    // 2b. SEG-09 Hardening: ADMIN no puede reasignarse CATALOGO_CREAR ni permisos de cliente via /roles
+    const [permRows] = await pool.query("SELECT id FROM permisos WHERE codigo IN ('PANEL_ADMIN_ACCESO', 'ROLES_PERMISOS_GESTIONAR', 'CATALOGO_CREAR')");
+    const adminSelfGrant = await req('/roles/1/permissions', {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${admin.token}` },
+      body: JSON.stringify({ permisosIds: permRows.map((p) => p.id) })
+    });
+    assert.equal(adminSelfGrant.status, 400);
+
+    // 3. API-02: Tampering en orden, alquiler por dias y bloqueo de pagos simulados (PROD-01)
+    const addRental = await req('/cart', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${client.token}` },
+      body: JSON.stringify({ libro_id: bookId, tipo_operacion: 'ALQUILER', formato_elegido: 'DIGITAL', dias_alquiler: 4, cantidad: 1 })
+    });
+    assert.equal(addRental.status, 201);
+    assert.equal(addRental.body.data.items[0].dias_alquiler_elegidos, 4);
+    assert.equal(addRental.body.data.items[0].subtotal, 15000 * 4);
+
+    // Limpiar carrito y agregar compra digital para flujo de checkout
+    await req('/cart', { method: 'DELETE', headers: { Authorization: `Bearer ${client.token}` } });
+
     const addCart = await req('/cart', {
       method: 'POST',
       headers: { Authorization: `Bearer ${client.token}` },
-      body: JSON.stringify({ libro_id: bookId, tipo_operacion: 'COMPRA', cantidad: 1 })
+      body: JSON.stringify({ libro_id: bookId, tipo_operacion: 'COMPRA', formato_elegido: 'DIGITAL', cantidad: 1 })
     });
     assert.equal(addCart.status, 201);
 
@@ -214,6 +235,20 @@ async function runVerification() {
     });
     assert.equal(adminCart.status, 403);
 
+    const simulatedOrderAttempt = await req('/orders', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${client.token}` },
+      body: JSON.stringify({ metodo_pago: 'TARJETA' })
+    });
+    assert.equal(simulatedOrderAttempt.status, 400);
+
+    const directPaidOrderBypass = await req('/orders', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${client.token}` },
+      body: JSON.stringify({ metodo_pago: 'MERCADOPAGO' })
+    });
+    assert.equal(directPaidOrderBypass.status, 400);
+
     const tamperOrder = await req('/orders/checkout/mercadopago', {
       method: 'POST',
       headers: { Authorization: `Bearer ${client.token}` },
@@ -221,7 +256,18 @@ async function runVerification() {
     });
     assert.equal(tamperOrder.status, 400);
 
-    // 4. PROD-01 & TST-03: Mercado Pago Sandbox preference real
+    // 3b. TST-06 & SEG-11: Aislamiento en pedidos del proveedor y minimizacion PII
+    const clientProviderOrdersDenied = await req('/orders/provider/my', {
+      headers: { Authorization: `Bearer ${client.token}` }
+    });
+    assert.equal(clientProviderOrdersDenied.status, 403);
+
+    const adminProviderOrdersDenied = await req('/orders/provider/my', {
+      headers: { Authorization: `Bearer ${admin.token}` }
+    });
+    assert.equal(adminProviderOrdersDenied.status, 403);
+
+    // 4. PROD-01 & TST-03: Mercado Pago preference real y rechazo/cancelacion
     if (process.env.MP_ACCESS_TOKEN) {
       const mpCheckout = await req('/orders/checkout/mercadopago', {
         method: 'POST',
@@ -232,10 +278,43 @@ async function runVerification() {
           return_page_url: 'http://localhost:3000/index.html'
         })
       });
-      assert.equal(mpCheckout.status, 201, `MP Sandbox error: ${JSON.stringify(mpCheckout.body)}`);
+      assert.equal(mpCheckout.status, 201, `MP error: ${JSON.stringify(mpCheckout.body)}`);
       assert.ok(mpCheckout.body.data.preference_id);
-      assert.ok(mpCheckout.body.data.sandbox_init_point);
+      assert.ok(mpCheckout.body.data.checkout_url);
       createdIds.orders.push(mpCheckout.body.data.order_id);
+
+      // Visor digital NO debe abrirse mientras el pedido siga PENDIENTE (sin pago aprobado)
+      const readerBeforePay = await req(`/orders/reader/${bookId}`, {
+        headers: { Authorization: `Bearer ${client.token}` }
+      });
+      assert.equal(readerBeforePay.status, 403);
+
+      // Proveedor consulta sus pedidos: pedido digital debe enmascarar PII del cliente (SEG-11)
+      const provOrders = await req('/orders/provider/my', {
+        headers: { Authorization: `Bearer ${prov.token}` }
+      });
+      assert.equal(provOrders.status, 200);
+      const pendingOrd = (provOrders.body.data.pedidos || []).find((o) => o.id === mpCheckout.body.data.order_id);
+      assert.ok(pendingOrd, 'El proveedor debe ver la orden asociada a su libro');
+      assert.equal(pendingOrd.cliente_email, undefined);
+      assert.equal(pendingOrd.cliente_telefono, null);
+      assert.ok(pendingOrd.cliente.includes('***'), 'Nombre de cliente debe ir enmascarado en orden digital');
+
+      // Otro proveedor NO puede actualizar orden ajena (403)
+      const prov2StatusDenied = await req(`/orders/provider/${mpCheckout.body.data.order_id}/status`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${prov2.token}` },
+        body: JSON.stringify({ estado: 'EN_PREPARACION' })
+      });
+      assert.equal(prov2StatusDenied.status, 403);
+
+      // Proveedor dueno NO puede despachar orden aun PENDIENTE de pago (400)
+      const provDispatchUnpaid = await req(`/orders/provider/${mpCheckout.body.data.order_id}/status`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${prov.token}` },
+        body: JSON.stringify({ estado: 'EN_PREPARACION' })
+      });
+      assert.equal(provDispatchUnpaid.status, 400);
 
       // Cancelar/rechazar orden pendiente y comprobar liberacion de cupon + estado CANCELADO
       const rejectRet = await req('/orders/checkout/mercadopago/verify', {
@@ -247,6 +326,70 @@ async function runVerification() {
       assert.equal(rejectRet.body.data.gateway_status, 'rejected');
       assert.equal(rejectRet.body.data.order.estado, 'CANCELADO');
     }
+
+    // 4b. API-02: Flujo completo de porcentaje propuesto por proveedor vs aceptado por administrador
+    const clientPropDenied = await req('/royalties/my/percentage-proposal', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${client.token}` },
+      body: JSON.stringify({ porcentaje_propuesto: 85, motivo_propuesta: 'No deberia poder' })
+    });
+    assert.equal(clientPropDenied.status, 403);
+
+    const provPropose = await req('/royalties/my/percentage-proposal', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${prov.token}` },
+      body: JSON.stringify({ porcentaje_propuesto: 86, motivo_propuesta: 'Catalogo academico exclusivo' })
+    });
+    assert.equal(provPropose.status, 200);
+    assert.equal(provPropose.body.data.porcentaje_participacion, 80); // Vigente NO cambia hasta aprobacion
+    assert.equal(provPropose.body.data.porcentaje_propuesto, 86);
+    assert.equal(provPropose.body.data.estado_propuesta_porcentaje, 'PENDIENTE');
+    const supplierIdForPct = provPropose.body.data.id;
+
+    // Proveedor NO puede auto-aprobarse su propuesta (403)
+    const provSelfDecide = await req(`/royalties/admin/suppliers/${supplierIdForPct}/percentage-decision`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${prov.token}` },
+      body: JSON.stringify({ decision: 'APROBAR' })
+    });
+    assert.equal(provSelfDecide.status, 403);
+
+    // Admin rechaza primero con motivo y el porcentaje vigente permanece en 80%
+    const adminRejectPct = await req(`/royalties/admin/suppliers/${supplierIdForPct}/percentage-decision`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${admin.token}` },
+      body: JSON.stringify({ decision: 'RECHAZAR', observacion: 'Supera tope comercial del periodo' })
+    });
+    assert.equal(adminRejectPct.status, 200);
+    assert.equal(Number(adminRejectPct.body.data.porcentaje_participacion), 80);
+    assert.equal(adminRejectPct.body.data.estado_propuesta_porcentaje, 'RECHAZADA');
+
+    // Proveedor envia nueva propuesta y admin aprueba con contraporcentaje acordado (83%)
+    const provPropose2 = await req('/royalties/my/percentage-proposal', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${prov.token}` },
+      body: JSON.stringify({ porcentaje_propuesto: 84, motivo_propuesta: 'Nueva propuesta ajustada' })
+    });
+    assert.equal(provPropose2.status, 200);
+    assert.equal(provPropose2.body.data.porcentaje_participacion, 80);
+
+    const adminApprovePct = await req(`/royalties/admin/suppliers/${supplierIdForPct}/percentage-decision`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${admin.token}` },
+      body: JSON.stringify({ decision: 'APROBAR', porcentaje_aceptado: 83, observacion: 'Acordado 83% proveedor / 17% libreria' })
+    });
+    assert.equal(adminApprovePct.status, 200);
+    assert.equal(Number(adminApprovePct.body.data.porcentaje_participacion), 83);
+    assert.equal(adminApprovePct.body.data.estado_propuesta_porcentaje, 'APROBADA');
+
+    // Panel del proveedor refleja el porcentaje aceptado actualizado y la observacion administrativa
+    const provDashAfter = await req('/royalties/my', {
+      headers: { Authorization: `Bearer ${prov.token}` }
+    });
+    assert.equal(provDashAfter.status, 200);
+    assert.equal(provDashAfter.body.data.proveedor.porcentaje_participacion, 83);
+    assert.equal(provDashAfter.body.data.proveedor.comision_libreria_vigente, 17);
+    assert.equal(provDashAfter.body.data.proveedor.estado_propuesta_porcentaje, 'APROBADA');
 
     // 5. SEG-03: Logout invalida token inmediatamente
     const logoutRes = await req('/auth/logout', {
@@ -261,7 +404,13 @@ async function runVerification() {
 
     console.log('E2E_SENA_VERIFICATION_OK', JSON.stringify({ mpConfigured: Boolean(process.env.MP_ACCESS_TOKEN) }));
   } finally {
-    // Limpieza ordenada
+    // Limpieza ordenada (incluyendo posibles pedidos huerfanos de usuarios temporales)
+    for (const uid of createdIds.users) {
+      const [uOrders] = await pool.query('SELECT id FROM pedidos WHERE usuario_id = ?', [uid]);
+      for (const r of uOrders) {
+        if (!createdIds.orders.includes(r.id)) createdIds.orders.push(r.id);
+      }
+    }
     for (const oid of createdIds.orders) {
       await pool.query('DELETE FROM facturas WHERE pedido_id = ?', [oid]);
       await pool.query('DELETE FROM pagos WHERE pedido_id = ?', [oid]);

@@ -497,13 +497,45 @@ async function loadSuppliers() {
     const tbody = document.getElementById('adminSuppliersTable');
     if (!tbody || !hasPerm('PROVEEDORES_GESTIONAR')) return;
 
+    const pendingProposals = cachedSuppliers.filter((s) => s.estado_propuesta_porcentaje === 'PENDIENTE');
+    const navBadge = document.getElementById('navPendingPctBadge');
+    if (navBadge) {
+      navBadge.textContent = pendingProposals.length;
+      navBadge.classList.toggle('d-none', pendingProposals.length === 0);
+    }
+    const banner = document.getElementById('pendingProposalsBanner');
+    if (banner) {
+      if (pendingProposals.length > 0) {
+        banner.innerHTML = `<i class="bi bi-exclamation-triangle-fill"></i> Tienes <strong>${pendingProposals.length}</strong> propuesta(s) de porcentaje de ganancia pendiente(s) por revisar. Mientras no se aprueben, las ventas siguen calculandose con el porcentaje vigente aceptado.`;
+        banner.classList.remove('d-none');
+      } else {
+        banner.classList.add('d-none');
+        banner.innerHTML = '';
+      }
+    }
+
     if (cachedSuppliers.length === 0) {
       tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-3">No hay proveedores registrados.</td></tr>';
       return;
     }
 
-    tbody.innerHTML = cachedSuppliers.map((s) => `
-      <tr>
+    tbody.innerHTML = cachedSuppliers.map((s) => {
+      const accepted = Number(s.porcentaje_participacion ?? 80);
+      const comm = Math.round((100 - accepted) * 100) / 100;
+      const isPending = s.estado_propuesta_porcentaje === 'PENDIENTE' && s.porcentaje_propuesto !== null;
+      const proposalHtml = isPending
+        ? `<div class="mt-1">
+             <span class="badge bg-warning text-dark">Propone ${Number(s.porcentaje_propuesto)}% · Pendiente</span>
+             ${s.motivo_propuesta ? `<br><small class="text-muted" title="${s.motivo_propuesta}">"${s.motivo_propuesta.slice(0, 55)}${s.motivo_propuesta.length > 55 ? '...' : ''}"</small>` : ''}
+           </div>`
+        : s.estado_propuesta_porcentaje === 'APROBADA'
+          ? `<div class="mt-1"><span class="badge bg-success-subtle text-success border">Propuesta aprobada</span></div>`
+          : s.estado_propuesta_porcentaje === 'RECHAZADA'
+            ? `<div class="mt-1"><span class="badge bg-danger-subtle text-danger border">Propuesta rechazada (${Number(s.porcentaje_propuesto ?? 0)}%)</span></div>`
+            : '';
+
+      return `
+      <tr class="${isPending ? 'table-warning' : ''}">
         <td class="fw-semibold">
           ${s.nombre_razon_social}
           ${s.email ? `<br><small class="text-muted">${s.email}</small>` : ''}
@@ -514,17 +546,22 @@ async function loadSuppliers() {
         </td>
         <td class="small">${s.usuario_email ? `${s.usuario_email} (${s.usuario_rol})` : '<span class="text-muted">Externo</span>'}</td>
         <td class="small">
-          <strong>${Number(s.porcentaje_participacion ?? 80)}%</strong>
+          <strong>Vigente: ${accepted}%</strong> <span class="text-muted">(Com: ${comm}%)</span>
+          ${proposalHtml}
           ${s.banco_billetera ? `<br><span class="text-muted">${s.banco_billetera} · ${s.numero_cuenta_enmascarada || s.numero_cuenta || '-'}</span>` : '<br><span class="text-muted">Sin cuenta</span>'}
         </td>
         <td><span class="badge bg-light text-dark border">${s.total_libros || 0}</span></td>
         <td><span class="badge bg-${s.activo ? 'success' : 'secondary'}">${s.activo ? 'ACTIVO' : 'INACTIVO'}</span></td>
         <td>
-          <button class="btn btn-sm btn-outline-primary" onclick="editSupplier('${s.id}')" title="Editar"><i class="bi bi-pencil"></i></button>
-          <button class="btn btn-sm btn-outline-danger" onclick="deleteSupplier('${s.id}')" title="Eliminar"><i class="bi bi-trash"></i></button>
+          <div class="d-flex flex-wrap gap-1">
+            ${isPending ? `<button class="btn btn-sm btn-warning fw-semibold" onclick="openPercentageDecisionModal('${s.id}')" title="Revisar propuesta de porcentaje"><i class="bi bi-check2-square"></i> Revisar %</button>` : ''}
+            <button class="btn btn-sm btn-outline-primary" onclick="editSupplier('${s.id}')" title="Editar"><i class="bi bi-pencil"></i></button>
+            <button class="btn btn-sm btn-outline-danger" onclick="deleteSupplier('${s.id}')" title="Eliminar"><i class="bi bi-trash"></i></button>
+          </div>
         </td>
       </tr>
-    `).join('');
+    `;
+    }).join('');
   } catch (error) {
     showAdminAlert(error.message, 'warning');
   }
@@ -574,6 +611,76 @@ async function deleteSupplier(id) {
   } catch (error) {
     showAdminAlert(error.message, 'warning');
   }
+}
+
+function updatePctDecisionModalFields() {
+  const decision = document.getElementById('pctDecisionSelect')?.value || 'APROBAR';
+  const acceptedGroup = document.getElementById('pctAcceptedInputGroup');
+  const acceptedInput = document.getElementById('pctAcceptedFinalInput');
+  const preview = document.getElementById('pctDecisionSplitPreview');
+  const obsInput = document.getElementById('pctDecisionObservation');
+
+  const isApprove = decision === 'APROBAR';
+  if (acceptedGroup) acceptedGroup.classList.toggle('d-none', !isApprove);
+  if (acceptedInput) acceptedInput.required = isApprove;
+  if (obsInput) obsInput.required = !isApprove;
+
+  if (isApprove && acceptedInput && preview) {
+    const val = Number(acceptedInput.value);
+    if (!Number.isNaN(val) && val >= 1 && val <= 95) {
+      const comm = Math.round((100 - val) * 100) / 100;
+      preview.innerHTML = `Distribucion final aceptada: <strong>${val}% proveedor</strong> · <strong>${comm}% comision Danzara</strong>.`;
+    } else {
+      preview.textContent = 'Ingresa un porcentaje valido entre 1% y 95%.';
+    }
+  }
+}
+
+function openPercentageDecisionModal(supplierId) {
+  const s = cachedSuppliers.find((x) => String(x.id) === String(supplierId));
+  if (!s) return;
+  document.getElementById('pctDecisionSupplierId').value = s.id;
+  document.getElementById('pctDecisionSupplierName').textContent = s.nombre_razon_social;
+  document.getElementById('pctDecisionCurrentLabel').textContent = `${Number(s.porcentaje_participacion ?? 80)}%`;
+  document.getElementById('pctDecisionProposedLabel').textContent = `${Number(s.porcentaje_propuesto ?? 80)}%`;
+  document.getElementById('pctDecisionReasonBox').innerHTML = s.motivo_propuesta
+    ? `<strong>Motivo del proveedor:</strong> ${s.motivo_propuesta}`
+    : '<span class="text-muted">El proveedor no registro un motivo adicional.</span>';
+  document.getElementById('pctDecisionSelect').value = 'APROBAR';
+  document.getElementById('pctAcceptedFinalInput').value = Number(s.porcentaje_propuesto ?? s.porcentaje_participacion ?? 80);
+  document.getElementById('pctDecisionObservation').value = '';
+  updatePctDecisionModalFields();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('percentageDecisionModal')).show();
+}
+
+const pctDecisionSelectEl = document.getElementById('pctDecisionSelect');
+if (pctDecisionSelectEl) pctDecisionSelectEl.addEventListener('change', updatePctDecisionModalFields);
+const pctAcceptedFinalInputEl = document.getElementById('pctAcceptedFinalInput');
+if (pctAcceptedFinalInputEl) pctAcceptedFinalInputEl.addEventListener('input', updatePctDecisionModalFields);
+
+const percentageDecisionForm = document.getElementById('percentageDecisionForm');
+if (percentageDecisionForm) {
+  percentageDecisionForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const supplierId = document.getElementById('pctDecisionSupplierId').value;
+    const decision = document.getElementById('pctDecisionSelect').value;
+    const observacion = document.getElementById('pctDecisionObservation').value.trim();
+    const payload = { decision, observacion };
+    if (decision === 'APROBAR') {
+      payload.porcentaje_aceptado = Number(document.getElementById('pctAcceptedFinalInput').value);
+    }
+    try {
+      const res = await apiRequest(`/royalties/admin/suppliers/${supplierId}/percentage-decision`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      });
+      bootstrap.Modal.getInstance(document.getElementById('percentageDecisionModal'))?.hide();
+      showAdminAlert(res.message || 'Decision sobre porcentaje registrada correctamente.', 'success');
+      await Promise.all([loadSuppliers(), loadSettlements(), loadAuditHistory()]);
+    } catch (error) {
+      showAdminAlert(error.message, 'danger');
+    }
+  });
 }
 
 document.getElementById('supplierForm').addEventListener('submit', async (e) => {
@@ -1699,7 +1806,12 @@ async function loadSettlements() {
               <tr>
                 <td class="fw-semibold">${s.nombre_razon_social}<br><small class="text-muted">${s.tipo_proveedor}</small></td>
                 <td class="small">${cuenta}</td>
-                <td>${Number(s.porcentaje_participacion ?? 80)}%</td>
+                <td>
+                  <strong>${Number(s.porcentaje_participacion ?? 80)}%</strong>
+                  ${s.estado_propuesta_porcentaje === 'PENDIENTE' && s.porcentaje_propuesto !== null
+                    ? `<br><span class="badge bg-warning text-dark" style="font-size: 0.68rem;">Propone ${Number(s.porcentaje_propuesto)}%</span>`
+                    : ''}
+                </td>
                 <td class="fw-bold text-${pending > 0 ? 'warning' : 'muted'}">${formatCurrency(pending)}<br><small class="text-muted">${s.movimientos_pendientes} mov.</small></td>
                 <td class="text-success fw-semibold">${formatCurrency(s.saldo_liquidado)}</td>
                 <td class="text-primary">${formatCurrency(s.comision_libreria_total)}</td>
